@@ -76,6 +76,7 @@ import {
   type UpdateCliRequest,
   updateCliRequestSchema,
 } from "./provider-dto.js";
+import { type RunChangesResponse, runChangesResponseSchema } from "./run-changes-dto.js";
 import {
   type GlobalStreamMessage,
   parseGlobalStreamEvent,
@@ -400,6 +401,15 @@ export class ApiClientBase {
 
   getRun(runId: string, options: ApiRequestOptions = {}): Promise<RunDetailResponse> {
     return this.request("GET", ["runs", runId], runDetailResponseSchema, this.req(options));
+  }
+
+  getRunChanges(runId: string, options: ApiRequestOptions = {}): Promise<RunChangesResponse> {
+    return this.request(
+      "GET",
+      ["runs", runId, "changes"],
+      runChangesResponseSchema,
+      this.req(options),
+    );
   }
 
   listRunEvents(

@@ -10,6 +10,7 @@ import "./styles/base.css";
 import "./styles/components.css";
 import "./styles/home.css";
 import "./styles/run.css";
+import "./styles/changes.css";
 import "./styles/editor-page.css";
 
 initTheme();

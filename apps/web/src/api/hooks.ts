@@ -11,6 +11,7 @@ export const queryKeys = {
   runs: ["runs"] as const,
   runsFor: (projectId: string) => ["runs", projectId] as const,
   execution: (runId: string, path: string) => ["execution", runId, path] as const,
+  runChanges: (runId: string) => ["run-changes", runId] as const,
   transcript: (runId: string, path: string) => ["transcript", runId, path] as const,
   groups: (projectId: string) => ["workflow-groups", projectId] as const,
   workflows: (projectId: string) => ["workflows", projectId] as const,
@@ -141,6 +142,16 @@ export function useExecutionDetail(runId: string, path: string | null, enabled: 
     queryFn: ({ signal }) => api.getExecution(runId, path ?? "", { signal }),
     enabled: enabled && path !== null && path.length > 0,
     staleTime: 2_000,
+  });
+}
+
+export function useRunChanges(runId: string, enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.runChanges(runId),
+    queryFn: ({ signal }) => api.getRunChanges(runId, { signal }),
+    enabled: enabled && runId !== "",
+    staleTime: 3_000,
+    retry: false,
   });
 }
 

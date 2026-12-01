@@ -1,9 +1,10 @@
 import { type EventEnvelope, isTerminalRunStatus } from "@devchestra/core";
 import { Info, Radio, Unplug } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
-import { useBootstrap } from "../api/hooks.js";
+import { useBootstrap, useRunChanges } from "../api/hooks.js";
 import { useRunSession } from "../api/useRunSession.js";
+import { ChangesPanel } from "../run/ChangesPanel.js";
 import { DetailPanel } from "../run/DetailPanel.js";
 import { EventsPanel } from "../run/EventsPanel.js";
 import { ReplayBar } from "../run/ReplayBar.js";
@@ -22,10 +23,10 @@ import {
   NotFoundState,
 } from "../ui/states.js";
 
-type Tab = "detail" | "events" | "transcript";
+type Tab = "detail" | "changes" | "events" | "transcript";
 
 function parseTab(value: string | null): Tab {
-  return value === "events" || value === "transcript" ? value : "detail";
+  return value === "changes" || value === "events" || value === "transcript" ? value : "detail";
 }
 
 function useNow(active: boolean): number {
@@ -48,6 +49,16 @@ function RunPage({ rid }: { rid: string }) {
   const [params, setParams] = useSearchParams();
   const bootstrap = useBootstrap();
   const { session, detail, retry, setReplay } = useRunSession(rid);
+  const runChanges = useRunChanges(rid, session.view !== null);
+  const prevStatusRef = useRef<string | null>(null);
+  const liveStatus = session.head.lastEventId > 0 ? session.head.status : null;
+  useEffect(() => {
+    if (liveStatus === null) return;
+    if (prevStatusRef.current !== null && prevStatusRef.current !== liveStatus) {
+      void runChanges.refetch();
+    }
+    prevStatusRef.current = liveStatus;
+  }, [liveStatus, runChanges.refetch]);
   const now = useNow(session.offlineSince !== null);
   const tab = parseTab(params.get("tab"));
   const path = params.get("path");
@@ -326,22 +337,42 @@ function RunPage({ rid }: { rid: string }) {
             <LoadingState label="Loading workflow snapshot…" />
           </div>
         )}
-        <aside className="panel" aria-label="Run details">
+        <aside
+          className={`panel${tab === "changes" ? " panel-wide" : ""}`}
+          aria-label="Run details"
+        >
           <div className="panel-head" role="tablist">
-            {(["detail", "events", "transcript"] as Tab[]).map((item) => (
-              <button
-                key={item}
-                type="button"
-                role="tab"
-                aria-selected={tab === item}
-                className={`tab${tab === item ? " active" : ""}`}
-                data-testid={`tab-${item}`}
-                onClick={() => update({ tab: item })}
-              >
-                {item === "detail" ? "Details" : item === "events" ? "Events" : "Transcript"}
-                {item === "events" ? <span className="faint">{session.events.length}</span> : null}
-              </button>
-            ))}
+            {(["detail", "changes", "events", "transcript"] as Tab[]).map((item) => {
+              const changedCount =
+                runChanges.data?.available === true ? runChanges.data.stats.filesChanged : 0;
+              return (
+                <button
+                  key={item}
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === item}
+                  className={`tab${tab === item ? " active" : ""}`}
+                  data-testid={`tab-${item}`}
+                  onClick={() => update({ tab: item })}
+                >
+                  {item === "detail"
+                    ? "Details"
+                    : item === "changes"
+                      ? "Changes"
+                      : item === "events"
+                        ? "Events"
+                        : "Transcript"}
+                  {item === "changes" && changedCount > 0 ? (
+                    <span className="changes-tab-pill" data-testid="changes-tab-count">
+                      {changedCount}
+                    </span>
+                  ) : null}
+                  {item === "events" ? (
+                    <span className="faint">{session.events.length}</span>
+                  ) : null}
+                </button>
+              );
+            })}
           </div>
           {/* biome-ignore lint/a11y/noNoninteractiveTabindex: the scrollable panel must be keyboard reachable */}
           <div className="panel-body" data-testid="detail-panel" tabIndex={0}>
@@ -355,7 +386,19 @@ function RunPage({ rid }: { rid: string }) {
                 events={session.events}
                 isReplay={isReplay}
                 snapshot={detail?.snapshot ?? null}
+                changes={runChanges.data ?? null}
+                onOpenChanges={() => update({ tab: "changes" })}
                 onSelectPath={(next) => update({ path: next, tab: "detail" })}
+              />
+            ) : tab === "changes" ? (
+              <ChangesPanel
+                data={runChanges.data}
+                isPending={runChanges.isPending}
+                isFetching={runChanges.isFetching}
+                error={runChanges.error}
+                onRefresh={() => {
+                  void runChanges.refetch();
+                }}
               />
             ) : tab === "events" ? (
               <EventsPanel

@@ -19,6 +19,7 @@ import type {
   ProcessView,
   ProjectView,
   ProjectWorkspacesResponse,
+  RunChangesResponse,
   RunDetailResponse,
   RunListResponse,
   RunSummary,
@@ -53,6 +54,7 @@ export type {
   ProcessView,
   ProjectView,
   ProjectWorkspacesResponse,
+  RunChangesResponse,
   RunDetailResponse,
   RunListResponse,
   RunSummary,
@@ -129,6 +131,14 @@ export interface UsageQuery {
   projectId?: string;
 }
 
+export interface RunWorkspaceLookup {
+  projectId: string;
+  projectPath: string;
+  projectKind: ProjectKind;
+  baseSha: string | null;
+  workspace: import("@devchestra/core").RunWorkspaceBinding | null;
+}
+
 export interface BrowserQueryPort {
   removeProject?(projectId: string): void | Promise<void>;
   setRunArchived?(runId: string, archived: boolean): void | Promise<void>;
@@ -140,6 +150,7 @@ export interface BrowserQueryPort {
   relinkProject(input: RelinkProjectCommand): Promise<ProjectView> | ProjectView;
   listRuns(input: ListRunsQuery): Promise<RunListPage> | RunListPage;
   getRun(runId: string): Promise<RunSummary | null> | RunSummary | null;
+  getRunWorkspace?(runId: string): Promise<RunWorkspaceLookup | null> | RunWorkspaceLookup | null;
   runDetail(runId: string): Promise<RunDetailView | null> | RunDetailView | null;
   eventsPage(runId: string, input: EventsQuery): Promise<EventPage> | EventPage;
   getExecution(runId: string, path: string): Promise<ExecutionRow | null> | ExecutionRow | null;

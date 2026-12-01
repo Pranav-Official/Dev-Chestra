@@ -266,6 +266,17 @@ export function createStoreQueryPort(store: Store): BrowserQueryPort {
       const run = store.runs.get(runId as RunId);
       return run === null ? null : fromRunRecord(run);
     },
+    getRunWorkspace(runId: string) {
+      const run = store.runs.get(runId as RunId);
+      if (run === null) return null;
+      return {
+        projectId: run.project.id,
+        projectPath: run.project.path,
+        projectKind: run.project.kind,
+        baseSha: run.baseSha,
+        workspace: run.workspace,
+      };
+    },
     runDetail(runId: string): RunDetailView | null {
       let snapshot: RunSnapshot;
       try {

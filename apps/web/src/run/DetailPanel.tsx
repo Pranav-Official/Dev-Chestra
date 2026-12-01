@@ -9,7 +9,12 @@ import { nodeAtPath } from "@devchestra/schema";
 import { Info, LockKeyhole, TriangleAlert } from "lucide-react";
 import { classifyError } from "../api/client.js";
 import { useExecutionDetail } from "../api/hooks.js";
-import type { AttemptView, ExecutionDetailResponse, RunSummary } from "../api/types.js";
+import type {
+  AttemptView,
+  ExecutionDetailResponse,
+  RunChangesResponse,
+  RunSummary,
+} from "../api/types.js";
 import { DecisionResultView } from "../ui/DecisionResult.js";
 import { formatCost, formatDuration, formatTime, formatTokens, shortSha } from "../ui/format.js";
 import { JsonView } from "../ui/JsonView.js";
@@ -674,6 +679,8 @@ export function DetailPanel({
   events,
   isReplay,
   snapshot,
+  changes,
+  onOpenChanges,
   onSelectPath,
 }: {
   run: RunSummary | null;
@@ -684,6 +691,8 @@ export function DetailPanel({
   events: EventEnvelope[];
   isReplay: boolean;
   snapshot?: WorkflowSnapshot | null;
+  changes?: RunChangesResponse | null;
+  onOpenChanges?: () => void;
   onSelectPath?: (next: string) => void;
 }) {
   const execution = useExecutionDetail(runId, path, !isReplay && path !== null);
@@ -723,6 +732,8 @@ export function DetailPanel({
           snapshot={snapshot}
           view={view}
           isReplay={isReplay}
+          {...(changes === undefined ? {} : { changes })}
+          {...(onOpenChanges === undefined ? {} : { onOpenChanges })}
         />
         {/* Keep provenance below decision for audit */}
         {isReplay ? (

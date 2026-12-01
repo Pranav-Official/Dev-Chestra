@@ -64,6 +64,7 @@ import type {
 } from "./ports.js";
 import { mountProjectRoutes } from "./project-routes.js";
 import type { ProviderStatusService } from "./provider-status.js";
+import { mountRunChangesRoutes } from "./run-changes-routes.js";
 import { mountRunStartRoute } from "./run-start-route.js";
 
 import {
@@ -400,6 +401,7 @@ export function createBrowserApp(deps: BrowserAppDeps): Hono {
     validate,
   });
   mountApprovalRoutes(app, { store: deps.store, controller: deps.controller, validate });
+  mountRunChangesRoutes(app, { store: deps.store, dataDir, validate });
   mountWorkflowRoutes(app, {
     store: deps.store,
     controller: deps.controller,

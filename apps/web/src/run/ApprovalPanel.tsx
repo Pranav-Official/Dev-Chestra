@@ -1,8 +1,10 @@
 import type { RunView } from "@devchestra/core";
+import { FileDiff } from "lucide-react";
 import { useState } from "react";
 import { resolveApproval } from "../api/approvals.js";
 import { classifyError } from "../api/client.js";
 import { useExecutionDetail } from "../api/hooks.js";
+import type { RunChangesResponse } from "../api/types.js";
 import { JsonView } from "../ui/JsonView.js";
 import { approvalForPath, isActionable } from "./approval.js";
 import type { WorkflowSnapshot } from "./RunCanvas.js";
@@ -153,12 +155,16 @@ export function ApprovalPanel({
   snapshot,
   view,
   isReplay,
+  changes,
+  onOpenChanges,
 }: {
   runId: string;
   path: string;
   snapshot: WorkflowSnapshot;
   view: RunView;
   isReplay: boolean;
+  changes?: RunChangesResponse | null;
+  onOpenChanges?: () => void;
 }) {
   const derived = approvalForPath(view, path);
   const [note, setNote] = useState("");
@@ -234,8 +240,41 @@ export function ApprovalPanel({
     setBusy(null);
   };
 
+  const showChangesCallout =
+    pending &&
+    !isReplay &&
+    changes?.available === true &&
+    changes.stats.filesChanged > 0 &&
+    onOpenChanges !== undefined;
+
   return (
     <div className="col" style={{ gap: 14 }}>
+      {showChangesCallout && changes ? (
+        <div className="approval-changes-card" data-testid="approval-changes-callout">
+          <div className="approval-changes-main">
+            <FileDiff size={15} className="approval-changes-icon" aria-hidden="true" />
+            <div className="approval-changes-copy">
+              <div className="approval-changes-title">Review workspace changes</div>
+              <div className="approval-changes-meta">
+                <span>
+                  {changes.stats.filesChanged} {changes.stats.filesChanged === 1 ? "file" : "files"}{" "}
+                  changed
+                </span>
+                <span className="diff-stat-add">+{changes.stats.insertions}</span>
+                <span className="diff-stat-del">−{changes.stats.deletions}</span>
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="btn sm"
+            data-testid="approval-review-changes"
+            onClick={onOpenChanges}
+          >
+            Inspect diff
+          </button>
+        </div>
+      ) : null}
       {pending ? (
         <div className="col" style={{ gap: 8 }} data-testid="approval-actions-top">
           <div className="col" style={{ gap: 8 }} data-testid="approval-pending">
@@ -299,7 +338,10 @@ export function ApprovalPanel({
           </div>
         </div>
       ) : null}
-      <div className={`note ${frozen.irreversible ? "amber" : ""}`} data-testid="approval-request">
+      <div
+        className={`note approval-request-note ${frozen.irreversible ? "amber" : ""}`}
+        data-testid="approval-request"
+      >
         <div className="row wrap" style={{ gap: 6 }}>
           <span className="pill amber">Human review</span>
           {frozen.irreversible ? <span className="pill red">Irreversible</span> : null}
