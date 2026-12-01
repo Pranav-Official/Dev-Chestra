@@ -4,6 +4,8 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Download,
+  LayoutGrid,
   Play,
   Redo2,
   Save,
@@ -12,7 +14,7 @@ import {
 import type { ReactNode } from "react";
 import type { AutosaveSnapshot } from "../autosave.js";
 import type { BufferValidity } from "../inspector/types.js";
-import type { WorkflowMetaPatch } from "../model/types.js";
+import type { LayoutDirection, WorkflowMetaPatch } from "../model/types.js";
 import type { EditorValidation } from "./useEditorValidation.js";
 
 function saveLabel(snapshot: AutosaveSnapshot): string {
@@ -84,6 +86,10 @@ export function EditorHeader({
   onRedo,
   onSave,
   onRun,
+  onAutoLayout,
+  layoutDirection = "LR",
+  onChangeLayoutDirection,
+  onExport,
   webhook,
   poll,
 }: {
@@ -100,6 +106,10 @@ export function EditorHeader({
   onRedo: () => void;
   onSave: () => void;
   onRun: () => void;
+  onAutoLayout?: (direction: LayoutDirection) => void;
+  layoutDirection?: LayoutDirection;
+  onChangeLayoutDirection?: (direction: LayoutDirection) => void;
+  onExport?: () => void;
   /** The webhook trigger control, rendered by the page that owns the workflow ids. */
   webhook?: ReactNode;
   /** The polling trigger control, rendered next to the webhook control when declared. */
@@ -176,6 +186,49 @@ export function EditorHeader({
                 <Redo2 size={14} aria-hidden="true" />
               </button>
             </fieldset>
+            {onAutoLayout !== undefined ? (
+              <fieldset className="editor-layout-group">
+                <legend className="sr-only">Canvas auto-layout</legend>
+                <button
+                  type="button"
+                  className="editor-layout-btn"
+                  onClick={() => onAutoLayout(layoutDirection)}
+                  disabled={file.graph.nodes.length === 0}
+                  title={`Tidy layout (${layoutDirection === "LR" ? "Left to right" : "Top to bottom"}) · Shift+L`}
+                  data-testid="tidy-layout-btn"
+                >
+                  <LayoutGrid size={13} aria-hidden="true" />
+                  Tidy layout
+                </button>
+                <button
+                  type="button"
+                  className="editor-layout-dir"
+                  onClick={() => {
+                    const next: LayoutDirection = layoutDirection === "LR" ? "TB" : "LR";
+                    onChangeLayoutDirection?.(next);
+                    if (file.graph.nodes.length > 0) onAutoLayout(next);
+                  }}
+                  aria-label={`Layout direction: ${layoutDirection === "LR" ? "Left to right" : "Top to bottom"}. Switch to ${layoutDirection === "LR" ? "Top to bottom" : "Left to right"}.`}
+                  title={`Switch orientation to ${layoutDirection === "LR" ? "Top → Bottom (TB)" : "Left → Right (LR)"}`}
+                  data-testid="layout-direction-toggle"
+                >
+                  {layoutDirection}
+                </button>
+              </fieldset>
+            ) : null}
+            {onExport !== undefined ? (
+              <button
+                type="button"
+                className="btn ghost"
+                onClick={onExport}
+                aria-label="Export JSON"
+                title="Download workflow as formatted JSON"
+                data-testid="export-workflow-btn"
+              >
+                <Download size={14} aria-hidden="true" />
+                Export
+              </button>
+            ) : null}
             <button type="button" className="btn" onClick={onSave} disabled={saveDisabled}>
               <Save size={14} aria-hidden="true" />
               Save

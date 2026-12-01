@@ -11,6 +11,7 @@ import "./styles/components.css";
 import "./styles/home.css";
 import "./styles/run.css";
 import "./styles/editor-page.css";
+import "./styles/studio-powerups.css";
 
 initTheme();
 const queryClient = createQueryClient();

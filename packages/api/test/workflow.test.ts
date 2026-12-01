@@ -3,7 +3,9 @@ import { describe, expect, it } from "vitest";
 import {
   ApiClient,
   createWorkflowRequestSchema,
+  WORKFLOW_TEMPLATES,
   workflowDocumentResponseSchema,
+  workflowTemplateSchema,
 } from "../src/index.js";
 
 const RUN_ID = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
@@ -208,5 +210,27 @@ describe("workflow API client", () => {
     } finally {
       globalThis.Function = original;
     }
+  });
+
+  it("accepts all curated blueprint templates and preserves legacy templates", () => {
+    for (const template of WORKFLOW_TEMPLATES) {
+      expect(workflowTemplateSchema.safeParse(template).success, template).toBe(true);
+      expect(
+        createWorkflowRequestSchema.safeParse({ name: "Blueprint", template }).success,
+        template,
+      ).toBe(true);
+    }
+    expect(WORKFLOW_TEMPLATES).toEqual(
+      expect.arrayContaining([
+        "blank",
+        "linear",
+        "linear-fake",
+        "pr-review-router",
+        "test-fix-loop",
+        "parallel-audit",
+        "batch-triage",
+      ]),
+    );
+    expect(workflowTemplateSchema.safeParse("unknown-blueprint").success).toBe(false);
   });
 });

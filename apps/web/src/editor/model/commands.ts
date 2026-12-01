@@ -1,5 +1,6 @@
 import { isRecord } from "@devchestra/core";
 import type { Edge, WorkflowFile, WorkflowNode } from "@devchestra/schema";
+import { computeAutoLayout } from "./autoLayout.js";
 import {
   checkConnection,
   createDefaultNode,
@@ -267,6 +268,11 @@ export function executeCommand(state: EditorState, command: EditorCommand): Comm
       const file = { ...state.file, graph: { ...state.file.graph, nodes } };
       const nextChange = change(true, changed === 1 ? changedId : undefined);
       return { ok: true, state: commit(state, file, nextChange), change: nextChange };
+    }
+
+    case "autoLayout": {
+      const positions = computeAutoLayout(state.file, { direction: command.direction });
+      return executeCommand(state, { kind: "moveNodes", positions });
     }
 
     case "connect": {
