@@ -1,5 +1,5 @@
 import { type EventEnvelope, isTerminalRunStatus } from "@devchestra/core";
-import { Info, Radio, Unplug } from "lucide-react";
+import { GitCompareArrows, Info, Radio, Unplug } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useBootstrap } from "../api/hooks.js";
@@ -10,6 +10,7 @@ import { ReplayBar } from "../run/ReplayBar.js";
 import { RunCanvas } from "../run/RunCanvas.js";
 import { RunOutcome } from "../run/RunOutcome.js";
 import { StopRunButton } from "../run/StopRunButton.js";
+import { TimelinePanel } from "../run/TimelinePanel.js";
 import { TranscriptPanel } from "../run/TranscriptPanel.js";
 import { Topbar } from "../shell/Topbar.js";
 import { showReconnectBanner } from "../state/runSession.js";
@@ -22,10 +23,10 @@ import {
   NotFoundState,
 } from "../ui/states.js";
 
-type Tab = "detail" | "events" | "transcript";
+type Tab = "detail" | "timeline" | "events" | "transcript";
 
 function parseTab(value: string | null): Tab {
-  return value === "events" || value === "transcript" ? value : "detail";
+  return value === "timeline" || value === "events" || value === "transcript" ? value : "detail";
 }
 
 function useNow(active: boolean): number {
@@ -127,6 +128,17 @@ function RunPage({ rid }: { rid: string }) {
       actions={
         <>
           {inHeader ? null : stopControl}
+          {rid && pid ? (
+            <Link
+              className="btn sm"
+              to={`/p/${pid}/compare?a=${encodeURIComponent(rid)}`}
+              data-testid="compare-run-link"
+              title="Compare this run with another run"
+            >
+              <GitCompareArrows size={13} aria-hidden="true" />
+              Compare
+            </Link>
+          ) : null}
           <Link className="btn sm" to={`/p/${pid}/runs`}>
             Project runs
           </Link>
@@ -326,9 +338,12 @@ function RunPage({ rid }: { rid: string }) {
             <LoadingState label="Loading workflow snapshot…" />
           </div>
         )}
-        <aside className="panel" aria-label="Run details">
+        <aside
+          className={tab === "timeline" ? "panel panel-timeline" : "panel"}
+          aria-label="Run details"
+        >
           <div className="panel-head" role="tablist">
-            {(["detail", "events", "transcript"] as Tab[]).map((item) => (
+            {(["detail", "timeline", "events", "transcript"] as Tab[]).map((item) => (
               <button
                 key={item}
                 type="button"
@@ -338,7 +353,13 @@ function RunPage({ rid }: { rid: string }) {
                 data-testid={`tab-${item}`}
                 onClick={() => update({ tab: item })}
               >
-                {item === "detail" ? "Details" : item === "events" ? "Events" : "Transcript"}
+                {item === "detail"
+                  ? "Details"
+                  : item === "timeline"
+                    ? "Timeline"
+                    : item === "events"
+                      ? "Events"
+                      : "Transcript"}
                 {item === "events" ? <span className="faint">{session.events.length}</span> : null}
               </button>
             ))}
@@ -355,6 +376,16 @@ function RunPage({ rid }: { rid: string }) {
                 events={session.events}
                 isReplay={isReplay}
                 snapshot={detail?.snapshot ?? null}
+                onSelectPath={(next) => update({ path: next, tab: "detail" })}
+              />
+            ) : tab === "timeline" ? (
+              <TimelinePanel
+                events={session.events}
+                view={view}
+                snapshot={detail?.snapshot ?? null}
+                selectedPath={path}
+                upTo={isReplay ? session.replayAt : null}
+                isReplay={isReplay}
                 onSelectPath={(next) => update({ path: next, tab: "detail" })}
               />
             ) : tab === "events" ? (

@@ -45,6 +45,7 @@ const APP_ROUTE_PATTERNS = [
   /^\/p\/[^/?#]+\/workflows(?:[?#].*)?$/,
   /^\/p\/[^/?#]+\/w\/[^/?#]+(?:\/.*)?$/,
   /^\/p\/[^/?#]+\/runs(?:\/.*)?$/,
+  /^\/p\/[^/?#]+\/compare(?:[?#].*)?$/,
   /^\/p\/[^/?#]+\/r\/[^/?#]+(?:\/.*)?$/,
   /^\/settings(?:\/(?:providers|models|usage|execution))?(?:[?#].*)?$/,
   /^\/p\/[^/?#]+\/settings(?:\/(?:providers|models|usage|execution))?(?:[?#].*)?$/,

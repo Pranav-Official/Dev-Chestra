@@ -1,6 +1,6 @@
 import type { RunStatus } from "@devchestra/core";
-import { History, PlayCircle } from "lucide-react";
-import { useMemo } from "react";
+import { GitCompareArrows, History, PlayCircle } from "lucide-react";
+import { useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { classifyError } from "../api/client.js";
 import { useBootstrap, useProjectRuns, useProjectWorkflows } from "../api/hooks.js";
@@ -52,6 +52,24 @@ export function ProjectRunsPage() {
     () => runsQuery.data?.pages.flatMap((page) => page.items) ?? [],
     [runsQuery.data],
   );
+  const [compareMode, setCompareMode] = useState(false);
+  const [selectedCompareIds, setSelectedCompareIds] = useState<string[]>([]);
+
+  const toggleCompareRun = (runId: string): void => {
+    setSelectedCompareIds((prev) => {
+      if (prev.includes(runId)) return prev.filter((id) => id !== runId);
+      if (prev.length >= 2) return [prev[1] ?? runId, runId];
+      return [...prev, runId];
+    });
+  };
+
+  const selectedCompareRuns = useMemo(() => {
+    const byId = new Map<string, (typeof runs)[number]>(runs.map((r) => [r.id, r]));
+    return selectedCompareIds
+      .map((id) => byId.get(id))
+      .filter((r): r is NonNullable<typeof r> => r !== undefined)
+      .sort((a, b) => a.runNumber - b.runNumber);
+  }, [runs, selectedCompareIds]);
 
   const update = (key: string, value: string | null): void => {
     const next = new URLSearchParams(params);
@@ -130,7 +148,7 @@ export function ProjectRunsPage() {
             <h2>Run history</h2>
             <p>Review runs for workflows in this project.</p>
           </div>
-          <div className="row wrap" style={{ marginTop: 16 }} aria-label="Run history view">
+          <div className="row wrap" style={{ marginTop: 16 }}>
             <button
               type="button"
               className={`chip${!archived ? " on" : ""}`}
@@ -147,6 +165,24 @@ export function ProjectRunsPage() {
             >
               Archived
             </button>
+            <span className="sp" />
+            {runs.length >= 2 ? (
+              <button
+                type="button"
+                className={`btn sm${compareMode ? " primary" : ""}`}
+                aria-pressed={compareMode}
+                data-testid="compare-runs-toggle"
+                onClick={() => {
+                  setCompareMode((prev) => {
+                    if (prev) setSelectedCompareIds([]);
+                    return !prev;
+                  });
+                }}
+              >
+                <GitCompareArrows size={13} aria-hidden="true" />
+                {compareMode ? "Done comparing" : "Compare runs"}
+              </button>
+            ) : null}
             {workflow && !archived ? (
               <WorkspaceActions projectId={pid} workflowId={workflow} />
             ) : null}
@@ -215,6 +251,11 @@ export function ProjectRunsPage() {
               <table className="table">
                 <thead>
                   <tr>
+                    {compareMode ? (
+                      <th style={{ width: 36 }}>
+                        <span className="sr-only">Select to compare</span>
+                      </th>
+                    ) : null}
                     <th>Run</th>
                     <th>Workflow</th>
                     <th>Status</th>
@@ -225,29 +266,44 @@ export function ProjectRunsPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {runs.map((run) => (
-                    <tr key={run.id} className="click">
-                      <td>
-                        <Link
-                          to={`/p/${pid}/r/${run.id}`}
-                          className="row"
-                          style={{ gap: 6, fontWeight: 600 }}
-                        >
-                          <PlayCircle size={14} aria-hidden="true" />#{run.runNumber}
-                        </Link>
-                      </td>
-                      <td>{run.workflowName ?? run.workflowId}</td>
-                      <td>
-                        <StatusPill status={run.status} />
-                      </td>
-                      <td className="muted">{formatTime(run.startedAt ?? run.createdAt)}</td>
-                      <td>{formatCost(run.costUsd)}</td>
-                      <td className="muted">{run.tokens.toLocaleString()}</td>
-                      <td>
-                        <WorkspaceActions projectId={pid} run={run} />
-                      </td>
-                    </tr>
-                  ))}
+                  {runs.map((run) => {
+                    const isChecked = selectedCompareIds.includes(run.id);
+                    return (
+                      <tr key={run.id} className={`click${isChecked ? " compare-selected" : ""}`}>
+                        {compareMode ? (
+                          <td>
+                            <input
+                              type="checkbox"
+                              className="runs-compare-check"
+                              checked={isChecked}
+                              aria-label={`Select Run #${run.runNumber} to compare`}
+                              data-testid={`compare-check-${run.id}`}
+                              onChange={() => toggleCompareRun(run.id)}
+                            />
+                          </td>
+                        ) : null}
+                        <td>
+                          <Link
+                            to={`/p/${pid}/r/${run.id}`}
+                            className="row"
+                            style={{ gap: 6, fontWeight: 600 }}
+                          >
+                            <PlayCircle size={14} aria-hidden="true" />#{run.runNumber}
+                          </Link>
+                        </td>
+                        <td>{run.workflowName ?? run.workflowId}</td>
+                        <td>
+                          <StatusPill status={run.status} />
+                        </td>
+                        <td className="muted">{formatTime(run.startedAt ?? run.createdAt)}</td>
+                        <td>{formatCost(run.costUsd)}</td>
+                        <td className="muted">{run.tokens.toLocaleString()}</td>
+                        <td>
+                          <WorkspaceActions projectId={pid} run={run} />
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
               {runsQuery.hasNextPage ? (
@@ -265,6 +321,60 @@ export function ProjectRunsPage() {
               ) : null}
             </div>
           )}
+
+          {compareMode || selectedCompareRuns.length > 0 ? (
+            <div className="runs-compare-bar" data-testid="runs-compare-bar" role="status">
+              <GitCompareArrows
+                size={15}
+                className="ic"
+                style={{ color: "var(--accent)" }}
+                aria-hidden="true"
+              />
+              {selectedCompareRuns.length === 2 &&
+              selectedCompareRuns[0] !== undefined &&
+              selectedCompareRuns[1] !== undefined ? (
+                <>
+                  <span>
+                    Ready to compare <b>Run #{selectedCompareRuns[0].runNumber}</b> vs{" "}
+                    <b>Run #{selectedCompareRuns[1].runNumber}</b>
+                  </span>
+                  <span className="sp" />
+                  <button
+                    type="button"
+                    className="btn sm ghost"
+                    onClick={() => setSelectedCompareIds([])}
+                  >
+                    Clear
+                  </button>
+                  <Link
+                    className="btn sm primary"
+                    data-testid="runs-compare-go"
+                    to={`/p/${pid}/compare?a=${encodeURIComponent(selectedCompareRuns[0].id)}&b=${encodeURIComponent(selectedCompareRuns[1].id)}`}
+                  >
+                    Compare Run #{selectedCompareRuns[0].runNumber} vs Run #
+                    {selectedCompareRuns[1].runNumber}
+                  </Link>
+                </>
+              ) : selectedCompareRuns.length === 1 && selectedCompareRuns[0] !== undefined ? (
+                <>
+                  <span>
+                    Selected <b>Run #{selectedCompareRuns[0].runNumber}</b> — pick 1 more run to
+                    compare.
+                  </span>
+                  <span className="sp" />
+                  <button
+                    type="button"
+                    className="btn sm ghost"
+                    onClick={() => setSelectedCompareIds([])}
+                  >
+                    Clear
+                  </button>
+                </>
+              ) : (
+                <span>Select any 2 runs to compare execution metrics and output diffs.</span>
+              )}
+            </div>
+          ) : null}
         </div>
       </div>
     </>

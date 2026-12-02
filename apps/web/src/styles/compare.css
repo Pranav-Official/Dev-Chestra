@@ -1,0 +1,463 @@
+/* Side-by-side run comparison */
+.page.cmp-page {
+  max-width: 1200px;
+  padding: 18px 24px 48px;
+}
+.page.cmp-page .page-head {
+  margin-bottom: 14px;
+}
+.cmp-picker {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 12px;
+  align-items: end;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg);
+}
+.cmp-picker-side {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.cmp-picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.cmp-side-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+.cmp-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+}
+.cmp-dot-a {
+  background: var(--text-3);
+}
+.cmp-dot-b {
+  background: var(--accent);
+}
+.cmp-open-link {
+  font-size: 11.5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.cmp-swap-btn {
+  margin-bottom: 0;
+}
+
+/* Headline KPI cards */
+.cmp-kpis {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+.cmp-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg);
+  min-width: 0;
+}
+.cmp-kpi-label {
+  font-size: 11.5px;
+  color: var(--text-3);
+  font-weight: 500;
+}
+.cmp-kpi-main {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.cmp-kpi-val {
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.012em;
+  color: var(--text);
+}
+.cmp-kpi-sub {
+  font-size: 11.5px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+.cmp-status-pair {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+/* Semantic delta badges (always include icon/sign, never color alone) */
+.cmp-delta {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.cmp-delta.improved {
+  background: var(--green-soft);
+  color: var(--green);
+}
+.cmp-delta.regressed {
+  background: var(--red-soft);
+  color: var(--red);
+}
+.cmp-delta.neutral {
+  background: var(--bg-muted);
+  color: var(--text-2);
+}
+
+/* Node alignment table */
+.cmp-table-wrap {
+  overflow-x: auto;
+}
+.cmp-table {
+  width: 100%;
+  min-width: 0;
+}
+.cmp-table th,
+.cmp-table td {
+  padding: 8px 6px;
+}
+.cmp-table th:first-child,
+.cmp-table td:first-child {
+  padding-left: 12px;
+}
+.cmp-table th:last-child,
+.cmp-table td:last-child {
+  padding-right: 12px;
+}
+.cmp-table td {
+  vertical-align: top;
+}
+.cmp-table .pill {
+  height: 18px;
+  padding: 0 6px;
+  font-size: 11px;
+  gap: 4px;
+}
+.cmp-step-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.cmp-status-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.cmp-node-row.is-regressed td:first-child {
+  box-shadow: inset 3px 0 0 var(--red);
+}
+.cmp-node-row.is-improved td:first-child {
+  box-shadow: inset 3px 0 0 var(--green);
+}
+.cmp-node-row.is-added td:first-child {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.cmp-node-row.is-removed td:first-child {
+  box-shadow: inset 3px 0 0 var(--amber);
+}
+.cmp-step-cell {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+}
+.cmp-expand-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+  flex: none;
+}
+.cmp-expand-btn:hover {
+  background: var(--bg-muted);
+  color: var(--text);
+}
+.cmp-expand-spacer {
+  display: inline-block;
+  width: 20px;
+  flex: none;
+}
+.cmp-step-name {
+  font-weight: 600;
+  color: var(--text);
+}
+.cmp-step-path {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-3);
+  margin-top: 2px;
+}
+.cmp-provider-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+}
+.cmp-provider-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-2);
+  font-family: var(--mono);
+  font-size: 11px;
+  white-space: nowrap;
+  max-width: 225px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cmp-provider-line.changed {
+  color: var(--accent);
+  font-weight: 600;
+}
+.cmp-side-key {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-3);
+  width: 12px;
+  flex: none;
+}
+
+/* Side-by-side mini duration bars */
+.cmp-dur-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 132px;
+  font-variant-numeric: tabular-nums;
+}
+.cmp-bar-row {
+  display: grid;
+  grid-template-columns: 11px minmax(42px, 1fr) 40px;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+}
+.cmp-mini-track {
+  height: 8px;
+  border-radius: 3px;
+  background: var(--bg-muted);
+  overflow: hidden;
+}
+.cmp-mini-bar {
+  height: 100%;
+  border-radius: 3px;
+  min-width: 2px;
+}
+.cmp-mini-bar.bar-a {
+  background: var(--text-3);
+}
+.cmp-mini-bar.bar-b {
+  background: var(--accent);
+}
+.cmp-mini-bar.bar-b.improved {
+  background: var(--green);
+}
+.cmp-mini-bar.bar-b.regressed {
+  background: var(--red);
+}
+.cmp-bar-val {
+  text-align: right;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+/* Cost & token stacked cell */
+.cmp-cost-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.cmp-cost-tokens {
+  font-size: 11px;
+  color: var(--text-3);
+  font-family: var(--mono);
+}
+
+/* Structured JSON diff viewer */
+.cmp-diff-row td {
+  padding: 0;
+  background: var(--bg-subtle);
+}
+.cmp-diff-box {
+  padding: 10px 14px 12px 24px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.cmp-diff-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.cmp-diff-list {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  overflow: hidden;
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+.cmp-diff-entry {
+  display: grid;
+  grid-template-columns: 18px minmax(100px, 145px) minmax(0, 1fr);
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  align-items: baseline;
+}
+.cmp-diff-entry:last-child {
+  border-bottom: 0;
+}
+.cmp-diff-entry.kind-added {
+  background: var(--green-soft);
+}
+.cmp-diff-entry.kind-removed {
+  background: var(--red-soft);
+}
+.cmp-diff-entry.kind-changed {
+  background: var(--bg);
+}
+.cmp-diff-sym {
+  font-weight: 700;
+  text-align: center;
+}
+.cmp-diff-entry.kind-added .cmp-diff-sym {
+  color: var(--green);
+}
+.cmp-diff-entry.kind-removed .cmp-diff-sym {
+  color: var(--red);
+}
+.cmp-diff-entry.kind-changed .cmp-diff-sym {
+  color: var(--amber);
+}
+.cmp-diff-path {
+  color: var(--text);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.cmp-diff-vals {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.cmp-val-old {
+  color: var(--red);
+  background: var(--red-soft);
+  padding: 1px 5px;
+  border-radius: 4px;
+  text-decoration: line-through;
+}
+.cmp-val-new {
+  color: var(--green);
+  background: var(--green-soft);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+.cmp-raw-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.cmp-raw-col {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.cmp-raw-col pre.code {
+  max-height: 260px;
+}
+
+/* Sticky/inline compare bar on ProjectRunsPage */
+.runs-compare-bar {
+  position: sticky;
+  bottom: 12px;
+  z-index: 10;
+  margin-top: 14px;
+  padding: 10px 14px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-lg);
+  background: var(--bg);
+  box-shadow: var(--shadow-md);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.runs-compare-check {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.table tr.compare-selected td {
+  background: var(--accent-soft);
+}
+
+@media (max-width: 1040px) {
+  .cmp-kpis {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 760px) {
+  .cmp-picker {
+    grid-template-columns: 1fr;
+  }
+  .cmp-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .cmp-diff-entry {
+    grid-template-columns: 20px minmax(0, 1fr);
+  }
+  .cmp-diff-vals {
+    grid-column: 2;
+  }
+  .cmp-raw-grid {
+    grid-template-columns: 1fr;
+  }
+}

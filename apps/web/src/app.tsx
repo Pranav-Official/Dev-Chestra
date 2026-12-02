@@ -1,5 +1,6 @@
 import { Navigate, type RouteObject } from "react-router-dom";
 import { EditorRoute } from "./editor/page/EditorPage.js";
+import { CompareRunsPage } from "./pages/CompareRunsPage.js";
 import { HomePage } from "./pages/HomePage.js";
 import { NotFoundPage } from "./pages/NotFoundPage.js";
 import { ProjectRunsPage } from "./pages/ProjectRunsPage.js";
@@ -20,6 +21,7 @@ export const appRoutes: RouteObject[] = [
       { path: "p/:pid", element: <Navigate to="workflows" replace /> },
       { path: "p/:pid/workflows", element: <WorkflowsPage /> },
       { path: "p/:pid/runs", element: <ProjectRunsPage /> },
+      { path: "p/:pid/compare", element: <CompareRunsPage /> },
       { path: "p/:pid/w/:wid", element: <EditorRoute /> },
       { path: "p/:pid/r/:rid", element: <RunRoute /> },
       { path: "settings", element: <Navigate to="providers" replace /> },
