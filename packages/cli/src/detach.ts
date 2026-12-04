@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { closeSync, mkdirSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { serverStatus } from "./server-control.js";
+import { bootstrapUrl, readServerMetadata } from "./server-metadata.js";
 
 export interface DetachStartDeps {
   spawnImpl?: typeof spawn;
@@ -21,7 +22,7 @@ const sleepDefault = (ms: number): Promise<void> => new Promise((done) => setTim
  */
 export async function detachStart(
   dataDir: string,
-  options: { json?: boolean },
+  options: { json?: boolean; printUrl?: boolean },
   deps: DetachStartDeps = {},
 ): Promise<number> {
   const stdout = deps.stdout ?? process.stdout;
@@ -29,6 +30,24 @@ export async function detachStart(
   const statusImpl = deps.statusImpl ?? serverStatus;
   const sleep = deps.sleepMs ?? sleepDefault;
   const timeoutMs = deps.timeoutMs ?? 15_000;
+
+  const printLaunchUrl = async (
+    status: Awaited<ReturnType<typeof serverStatus>>,
+  ): Promise<number> => {
+    if (!options.printUrl) return 0;
+    const read = await readServerMetadata(dataDir);
+    if (
+      read.status !== "valid" ||
+      read.value.pid !== status.pid ||
+      read.value.port !== status.port ||
+      read.value.startedAt !== status.startedAt
+    ) {
+      stderr.write("devchestra: could not read launch URL for the running server; retry start\n");
+      return 1;
+    }
+    stdout.write(`devchestra: ${bootstrapUrl(read.value)}\n`);
+    return 0;
+  };
 
   mkdirSync(dataDir, { recursive: true });
 
@@ -41,7 +60,7 @@ export async function detachStart(
     } else {
       stdout.write(`devchestra: already running at ${before.url}\n`);
     }
-    return 0;
+    return await printLaunchUrl(before);
   }
 
   const script = process.argv[1];
@@ -50,7 +69,9 @@ export async function detachStart(
     return 1;
   }
   const childArgs = [
-    ...process.argv.slice(2).filter((arg) => arg !== "--detach" && arg !== "-d"),
+    ...process.argv
+      .slice(2)
+      .filter((arg) => arg !== "--detach" && arg !== "-d" && arg !== "--print-url"),
     "--foreground",
   ];
 
@@ -78,7 +99,7 @@ export async function detachStart(
         stdout.write(`devchestra: running at ${status.url} (pid ${status.pid})\n`);
         stdout.write(`devchestra: logs at ${logFile}\n`);
       }
-      return 0;
+      return await printLaunchUrl(status);
     }
     if (Date.now() >= deadline) {
       stderr.write(

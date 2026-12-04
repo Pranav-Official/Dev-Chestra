@@ -173,7 +173,7 @@ async function main(): Promise<number> {
 
   if (options.command === "start") {
     if (options.foreground !== true) {
-      return await detachStart(dataDir, { json: options.json });
+      return await detachStart(dataDir, { json: options.json, printUrl: options.printUrl });
     }
     const controller = new AbortController();
     const onSignal = (): void => {

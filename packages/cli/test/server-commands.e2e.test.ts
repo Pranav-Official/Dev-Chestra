@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -45,6 +45,16 @@ describe.skipIf(!existsSync(MAIN))("devchestra status / stop against a real serv
     const parsed = JSON.parse(running.out) as Record<string, unknown>;
     expect(parsed).toMatchObject({ state: "running", pid: server.pid, activeRuns: 0 });
     expect(running.out).not.toContain("token");
+
+    const metadata = JSON.parse(readFileSync(join(dir, "server.json"), "utf8")) as {
+      port: number;
+      token: string;
+    };
+    const launch = run(["start", "--data-dir", dir, "--no-open", "--print-url"]);
+    expect(launch.code).toBe(0);
+    expect(launch.out).toContain(
+      `http://127.0.0.1:${metadata.port}/?t=${encodeURIComponent(metadata.token)}`,
+    );
 
     const stopped = run(["stop", "--data-dir", dir]);
     expect(stopped.code).toBe(0);
