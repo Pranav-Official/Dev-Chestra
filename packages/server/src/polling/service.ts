@@ -1,8 +1,10 @@
 import { randomBytes } from "node:crypto";
 import {
+  type ArmedPollTriggerItem,
   POLL_INTERVAL_LIMITS as LIMITS,
   type PollIssue,
   type PollProbeResult,
+  type PollProbeType,
   type PollTriggerState,
   type PollTriggerStatus,
   type RunWorkspaceSelection,
@@ -128,6 +130,60 @@ export class PollService {
       return invalid([{ code, message: messageOf(error) }]);
     }
     return { ...base, armed: true, state, issues: [] };
+  }
+
+  /** Lists all currently armed pollers across registered projects with live status. */
+  async listArmed(projects: readonly ProjectView[]): Promise<ArmedPollTriggerItem[]> {
+    const byProject = new Map(projects.map((p) => [p.id, p] as const));
+    const armed = this.#store.pollTriggers.listArmed();
+    const items: ArmedPollTriggerItem[] = [];
+    for (const poller of armed) {
+      const project = byProject.get(poller.projectId);
+      if (project === undefined) continue;
+      const wp: WorkflowProject = {
+        id: project.id,
+        path: project.path,
+        kind: project.kind,
+        missing: project.missing,
+      };
+      let status: PollTriggerStatus;
+      try {
+        status = await this.status(wp, poller.workflowId);
+      } catch {
+        status = {
+          ...this.#statusBase(poller, false),
+          armed: true,
+          state: "invalid",
+          issues: [],
+        };
+      }
+      if (!status.armed) continue;
+      const start = startOfSnapshot(poller.snapshot);
+      const probeType: PollProbeType | null =
+        start?.polling?.probe?.type === "shell" || start?.polling?.probe?.type === "agent"
+          ? start.polling.probe.type
+          : null;
+      const workflowName = snapshotName(poller.snapshot) ?? poller.workflowId;
+      items.push({
+        kind: "polling",
+        projectId: project.id,
+        projectName: project.name,
+        workflowId: poller.workflowId,
+        workflowName,
+        probeType,
+        state: status.state,
+        intervalSeconds: status.intervalSeconds,
+        armedAt: status.armedAt,
+        nextDueAt: status.nextDueAt,
+        lastTickAt: status.lastTickAt,
+        lastOutcome: status.lastOutcome,
+        lastRunId: status.lastRunId,
+        consecutiveFailures: status.consecutiveFailures,
+        lastError: status.lastError,
+        refreshError: status.refreshError,
+      });
+    }
+    return items;
   }
 
   /**
@@ -513,6 +569,12 @@ function pollingOf(workflow: WorkflowFile): { probe: { type: "shell" | "agent" }
   const start = workflow.graph.nodes.find((node) => node.type === "start");
   if (start?.type !== "start" || start.polling?.enabled !== true) return null;
   return { probe: { type: start.polling.probe.type } };
+}
+
+function snapshotName(snapshot: unknown): string | null {
+  if (!isRecord(snapshot) || typeof snapshot.name !== "string") return null;
+  const trimmed = snapshot.name.trim();
+  return trimmed === "" ? null : trimmed;
 }
 
 function startOfSnapshot(snapshot: unknown): NormalizedStartNode | null {

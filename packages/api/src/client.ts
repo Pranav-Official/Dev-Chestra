@@ -85,6 +85,7 @@ import {
   readSse,
   type SseEvent,
 } from "./sse.js";
+import { type ArmedTriggersResponse, armedTriggersResponseSchema } from "./triggers-dto.js";
 import {
   type ProjectWorkspacesResponse,
   projectWorkspacesResponseSchema,
@@ -573,6 +574,15 @@ export class ApiClientBase {
       ["runs", runId, "approvals", path, "resolve"],
       approvalResolveResponseSchema,
       this.req(options, { body: parsed, mutation: true }),
+    );
+  }
+
+  listArmedTriggers(options: ApiRequestOptions = {}): Promise<ArmedTriggersResponse> {
+    return this.request(
+      "GET",
+      ["triggers", "armed"],
+      armedTriggersResponseSchema,
+      this.req(options),
     );
   }
 

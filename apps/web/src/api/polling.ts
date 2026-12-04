@@ -13,7 +13,10 @@ export function invalidatePollTrigger(
   projectId: string,
   workflowId: string,
 ): Promise<void> {
-  return queryClient.invalidateQueries({ queryKey: pollKeys.trigger(projectId, workflowId) });
+  return Promise.all([
+    queryClient.invalidateQueries({ queryKey: pollKeys.trigger(projectId, workflowId) }),
+    queryClient.invalidateQueries({ queryKey: ["triggers", "armed"] }),
+  ]).then(() => undefined);
 }
 
 export interface PollFailure {

@@ -281,6 +281,18 @@ export function listDuePollers(runtime: Runtime, at: number): PollTriggerRuntime
   return rows.map(mapRuntime);
 }
 
+/** All currently armed pollers, most recently armed first. */
+export function listArmedPollers(runtime: Runtime): PollTriggerRuntime[] {
+  const rows = runtime.db
+    .prepare(
+      `SELECT ${POLLER_COLUMNS} FROM workflow_pollers
+       WHERE armed = 1
+       ORDER BY armed_at DESC, updated_at DESC`,
+    )
+    .all() as PollerRow[];
+  return rows.map(mapRuntime);
+}
+
 /**
  * Records one scheduler tick, inside the caller's transaction. Every tick moves
  * the next due date by the armed interval. Success (`nothing`, `triggered`,

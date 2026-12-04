@@ -69,6 +69,7 @@ import {
   disarmProjectPollers,
   getPoller,
   getPollerRuntime,
+  listArmedPollers,
   listDuePollers,
   type PollDedupeClaim,
   type PollTickInput,
@@ -211,6 +212,7 @@ import {
   getTrigger,
   getTriggerAuth,
   getTriggerRuntime,
+  listArmedTriggers,
   listTriggerSecrets,
   peekDelivery,
   pruneExpiredDeliveries,
@@ -273,6 +275,8 @@ export interface PollTriggersApi {
   setRefreshError(pollerId: string, message: string | null): void;
   /** Armed pollers whose next probe is due at `at`, earliest first. */
   listDue(at: number): PollTriggerRuntime[];
+  /** All currently armed pollers, most recently armed first. */
+  listArmed(): PollTriggerRuntime[];
   recordTick(pollerId: string, tick: PollTickInput, maxFailures: number): PollTriggerRecord;
   claimDedupe(pollerId: string, key: string): PollDedupeClaim;
   bindDedupe(pollerId: string, key: string, runId: string): void;
@@ -306,6 +310,8 @@ export interface WebhooksApi {
   assertArmedRevision(hookId: string, revision: string): void;
   pruneExpiredDeliveries(limit: number): number;
   signingSecrets(): string[];
+  /** All currently armed webhook triggers, most recently armed first. Never serialize directly. */
+  listArmed(): TriggerRuntime[];
 }
 
 export interface RunsApi {
@@ -616,6 +622,7 @@ export class Store {
       pruneExpiredDeliveries: (limit) =>
         this.tx(() => pruneExpiredDeliveries(this.#runtime, limit)),
       signingSecrets: () => listTriggerSecrets(this.#runtime),
+      listArmed: () => listArmedTriggers(this.#runtime),
     };
     this.pollTriggers = {
       trigger: (projectId, workflowId) => getPoller(this.#runtime, projectId, workflowId),
@@ -629,6 +636,7 @@ export class Store {
       setRefreshError: (pollerId, message) =>
         this.tx(() => setPollerRefreshError(this.#runtime, pollerId, message)),
       listDue: (at) => listDuePollers(this.#runtime, at),
+      listArmed: () => listArmedPollers(this.#runtime),
       recordTick: (pollerId, tick, maxFailures) =>
         this.tx(() => recordPollTick(this.#runtime, pollerId, tick, maxFailures)),
       claimDedupe: (pollerId, key) => this.tx(() => claimPollDedupe(this.#runtime, pollerId, key)),

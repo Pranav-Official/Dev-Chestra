@@ -635,6 +635,111 @@ a:hover {
     animation: none;
   }
 }
+.sidebar-approvals {
+  margin: 8px 0 10px;
+  padding: 9px 10px;
+  border: 1px solid color-mix(in srgb, var(--amber) 34%, var(--border));
+  border-radius: var(--radius-lg);
+  background: var(--amber-soft);
+}
+.sidebar-approvals-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--amber);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+.sidebar-approvals-head > svg {
+  flex: none;
+}
+.sidebar-approvals-count {
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--amber) 20%, transparent);
+  color: var(--amber);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+}
+.sidebar-approvals-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 7px;
+}
+.sidebar-approval-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 6px 7px;
+  border-radius: var(--radius);
+  color: var(--text);
+  text-decoration: none;
+}
+.sidebar-approval-item:hover {
+  background: color-mix(in srgb, var(--amber) 14%, transparent);
+  text-decoration: none;
+}
+.sidebar-approval-item.active {
+  background: color-mix(in srgb, var(--amber) 20%, transparent);
+}
+.sidebar-approval-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.25;
+}
+.sidebar-approval-run {
+  flex: none;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+.sidebar-approval-project {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--text-2);
+}
+.sidebar-approval-message {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--text-2);
+}
+.sidebar-approvals-more {
+  display: block;
+  margin-top: 6px;
+  padding: 4px 7px 0;
+  border-top: 1px solid color-mix(in srgb, var(--amber) 22%, transparent);
+  color: var(--amber);
+  font-size: 11px;
+  font-weight: 500;
+  text-decoration: none;
+}
+.sidebar-approvals-more:hover {
+  text-decoration: underline;
+}
+.nav-workflow-approval {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: auto;
+  flex: none;
+  color: var(--amber);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
 .sidebar-active-runs {
   padding: 0 0 12px;
   margin-bottom: 4px;

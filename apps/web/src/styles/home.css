@@ -58,6 +58,9 @@
 .home-summary .live dd {
   color: var(--blue);
 }
+.home-summary .armed dd {
+  color: var(--green);
+}
 
 .home-section {
   margin-top: 40px;
@@ -171,11 +174,55 @@
   color: var(--green);
   flex: none;
 }
+.home-note.neutral svg {
+  color: var(--text-3);
+}
 .home-note.error {
   border-style: solid;
   border-color: transparent;
   background: var(--red-soft);
   color: var(--red);
+}
+.home-section-count {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--bg-muted);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.home-trigger-kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+  color: var(--text);
+}
+.home-trigger-kind svg {
+  color: var(--text-3);
+  flex: none;
+}
+.home-trigger-meta {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+.home-trigger-error {
+  display: block;
+  margin-top: 2px;
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--red);
+}
+.home-table .home-actions-col {
+  text-align: right;
+  white-space: nowrap;
 }
 
 @media (max-width: 720px) {

@@ -421,3 +421,35 @@ describe("static allowlist", () => {
     expect(res.status).toBe(404);
   });
 });
+
+describe("armed triggers listing (webhooks)", () => {
+  it("lists armed webhooks without leaking signing secrets and omits disarmed ones", async () => {
+    h = createHarness();
+    h.writeWorkflow(WORKFLOW_ID, hookWorkflow());
+    const empty = await api(h, "GET", "/api/triggers/armed");
+    expect(empty.status).toBe(200);
+    expect(empty.json).toEqual({ polling: [], webhooks: [] });
+
+    const armed = await armHook(h);
+    const listed = await api(h, "GET", "/api/triggers/armed");
+    expect(listed.status).toBe(200);
+    expect(listed.text).not.toContain(armed.secret);
+    expect(listed.json).toEqual({
+      polling: [],
+      webhooks: [
+        expect.objectContaining({
+          kind: "webhook",
+          projectId: PROJECT_ID,
+          workflowId: WORKFLOW_ID,
+          hookId: armed.hookId,
+          state: "current",
+        }),
+      ],
+    });
+
+    await api(h, "POST", `${BASE}/disarm`);
+    const afterDisarm = await api(h, "GET", "/api/triggers/armed");
+    expect(afterDisarm.status).toBe(200);
+    expect(afterDisarm.json).toEqual({ polling: [], webhooks: [] });
+  });
+});

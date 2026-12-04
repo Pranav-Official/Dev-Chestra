@@ -415,6 +415,18 @@ export function createBrowserApp(deps: BrowserAppDeps): Hono {
   mountWebhookRoutes(app, { store: deps.store, service: webhookService, validate });
   mountPollRoutes(app, { store: deps.store, service: pollService, validate });
 
+  app.get("/api/triggers/armed", async (c) => {
+    const projects = await deps.store.listProjects();
+    const origin = new URL(c.req.url).origin;
+    const [polling, webhooks] = await Promise.all([
+      pollService === null ? Promise.resolve([]) : pollService.listArmed(projects),
+      webhookService === null ? Promise.resolve([]) : webhookService.listArmed(projects, origin),
+    ]);
+    const body = { polling, webhooks };
+    validate("ArmedTriggersResponse", body);
+    return json(c, body);
+  });
+
   app.get("/api/runs", async (c) => {
     const query = runListQuerySchema.safeParse({
       archived: c.req.query("archived") || undefined,
