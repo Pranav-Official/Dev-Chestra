@@ -1,4 +1,5 @@
 import type {
+  ArmedWebhookTriggerItem,
   ExecutionSettings,
   ExecutionSettingsResponse,
   RunWorkspaceSelection,
@@ -156,6 +157,58 @@ export class WebhookService {
       if (code === null) throw error;
       return invalid([{ code, message: messageOf(error) }]);
     }
+  }
+
+  /** Lists all currently armed webhook triggers across registered projects with live status. */
+  async listArmed(
+    projects: readonly ProjectView[],
+    origin: string,
+  ): Promise<ArmedWebhookTriggerItem[]> {
+    const byProject = new Map(projects.map((p) => [p.id, p] as const));
+    const armed = this.#store.webhooks.listArmed();
+    const items: ArmedWebhookTriggerItem[] = [];
+    for (const trigger of armed) {
+      const project = byProject.get(trigger.projectId);
+      if (project === undefined) continue;
+      const wp: WorkflowProject = {
+        id: project.id,
+        path: project.path,
+        kind: project.kind,
+        missing: project.missing,
+      };
+      let status: WebhookTriggerStatus;
+      try {
+        status = await this.status(wp, trigger.workflowId, origin);
+      } catch {
+        status = {
+          ...this.#statusBase(trigger, false, origin),
+          armed: true,
+          state: "invalid",
+          issues: [],
+        };
+      }
+      if (!status.armed) continue;
+      const workflowName =
+        isRecord(trigger.snapshot) &&
+        typeof trigger.snapshot.name === "string" &&
+        trigger.snapshot.name.trim() !== ""
+          ? trigger.snapshot.name.trim()
+          : trigger.workflowId;
+      items.push({
+        kind: "webhook",
+        projectId: project.id,
+        projectName: project.name,
+        workflowId: trigger.workflowId,
+        workflowName,
+        hookId: trigger.hookId,
+        url: status.url,
+        state: status.state,
+        armedAt: status.armedAt,
+        lastDeliveryAt: status.lastDeliveryAt,
+        refreshError: status.refreshError,
+      });
+    }
+    return items;
   }
 
   /** Arms the saved workflow. Creates the hook and credentials on the first arm only. */

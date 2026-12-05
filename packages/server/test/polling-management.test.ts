@@ -356,3 +356,72 @@ describe("probe-now", () => {
     expect(h.probes[0]?.probe).toMatchObject({ type: "agent", permissions, mcpServers });
   });
 });
+
+describe("armed triggers listing (polling)", () => {
+  it("lists armed shell and agent pollers and omits disarmed ones", async () => {
+    const empty = await api(h, "GET", "/api/triggers/armed");
+    expect(empty.status).toBe(200);
+    expect(empty.json).toEqual({ polling: [], webhooks: [] });
+
+    await armPoll(h, 60);
+    h.writeWorkflow(
+      "agent-polled",
+      pollWorkflow({
+        id: "agent-polled",
+        polling: {
+          enabled: true,
+          probe: {
+            id: "probe",
+            type: "agent",
+            name: "Agent poll",
+            cli: "codex",
+            prompt: "Check for new issues.",
+          },
+        },
+      }),
+    );
+    const armAgent = await api(
+      h,
+      "POST",
+      `/api/projects/${PROJECT_ID}/workflows/agent-polled/polling/arm`,
+      { intervalSeconds: 120 },
+    );
+    expect(armAgent.status).toBe(200);
+
+    const listed = await api(h, "GET", "/api/triggers/armed");
+    expect(listed.status).toBe(200);
+    const body = listed.json as { polling: Array<Record<string, unknown>>; webhooks: unknown[] };
+    expect(body.webhooks).toEqual([]);
+    expect(body.polling).toHaveLength(2);
+    expect(body.polling).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: "polling",
+          projectId: PROJECT_ID,
+          workflowId: WORKFLOW_ID,
+          probeType: "shell",
+          state: "current",
+          intervalSeconds: 60,
+        }),
+        expect.objectContaining({
+          kind: "polling",
+          projectId: PROJECT_ID,
+          workflowId: "agent-polled",
+          probeType: "agent",
+          state: "current",
+          intervalSeconds: 120,
+        }),
+      ]),
+    );
+
+    const disarmed = await api(h, "POST", `${BASE}/disarm`);
+    expect(disarmed.status).toBe(200);
+    const afterDisarm = await api(h, "GET", "/api/triggers/armed");
+    expect((afterDisarm.json as { polling: Array<{ workflowId: string }> }).polling).toHaveLength(
+      1,
+    );
+    expect(
+      (afterDisarm.json as { polling: Array<{ workflowId: string }> }).polling[0]?.workflowId,
+    ).toBe("agent-polled");
+  });
+});

@@ -6,7 +6,13 @@ export type HintQueryKey = readonly [string, ...string[]];
 export function hintInvalidations(message: GlobalStreamMessage): HintQueryKey[] {
   switch (message.event) {
     case "run.status":
-      return [["runs"], ["execution", message.data.runId], ["bootstrap"], ["approvals"]];
+      return [
+        ["runs"],
+        ["execution", message.data.runId],
+        ["bootstrap"],
+        ["approvals"],
+        ["triggers", "armed"],
+      ];
     case "inbox":
       return [["bootstrap"], ["approvals"]];
     case "provider":
@@ -20,4 +26,9 @@ export function hintInvalidations(message: GlobalStreamMessage): HintQueryKey[] 
 }
 
 /** A hint stream is not durable, so reconnect refreshes derived server state. */
-export const RECONNECT_INVALIDATIONS: HintQueryKey[] = [["bootstrap"], ["runs"], ["approvals"]];
+export const RECONNECT_INVALIDATIONS: HintQueryKey[] = [
+  ["bootstrap"],
+  ["runs"],
+  ["approvals"],
+  ["triggers", "armed"],
+];

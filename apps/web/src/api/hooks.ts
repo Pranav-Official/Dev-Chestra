@@ -17,6 +17,7 @@ export const queryKeys = {
   sidebarWorkflows: (projectId: string) => ["workflows", projectId, "sidebar"] as const,
   workflow: (projectId: string, workflowId: string) => ["workflow", projectId, workflowId] as const,
   approvals: ["approvals"] as const,
+  armedTriggers: ["triggers", "armed"] as const,
   providers: ["providers"] as const,
   providerStatuses: ["providerStatuses"] as const,
 };
@@ -172,6 +173,16 @@ export function useApprovalsInbox() {
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.nextCursor,
     staleTime: 5_000,
+  });
+}
+
+export function useArmedTriggers() {
+  return useQuery({
+    queryKey: queryKeys.armedTriggers,
+    queryFn: ({ signal }) => api.listArmedTriggers({ signal }),
+    staleTime: 5_000,
+    refetchInterval: 15_000,
+    retry: false,
   });
 }
 

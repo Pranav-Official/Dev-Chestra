@@ -1,6 +1,7 @@
 import {
   approvalListResponseSchema,
   approvalResolveResponseSchema,
+  armedTriggersResponseSchema,
   bootstrapResponseSchema,
   cliListItemSchema,
   cliListResponseSchema,
@@ -79,6 +80,7 @@ const RESPONSE_SCHEMAS: Readonly<Record<string, SafeSchema>> = {
   DecisionTestResult: decisionTestResultSchema,
   ApprovalListResponse: approvalListResponseSchema,
   ApprovalResolveResponse: approvalResolveResponseSchema,
+  ArmedTriggersResponse: armedTriggersResponseSchema,
   RunChildrenResponse: runChildrenResponseSchema,
   ForeachItemsResponse: foreachItemsResponseSchema,
   WebhookTriggerStatus: webhookTriggerStatusSchema,

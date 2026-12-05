@@ -22,6 +22,7 @@ describe("global hint invalidations", () => {
       ["execution", runId],
       ["bootstrap"],
       ["approvals"],
+      ["triggers", "armed"],
     ]);
   });
 
@@ -39,6 +40,11 @@ describe("global hint invalidations", () => {
   });
 
   it("refreshes non-durable derived state after a hint-stream reconnect", () => {
-    expect(RECONNECT_INVALIDATIONS).toEqual([["bootstrap"], ["runs"], ["approvals"]]);
+    expect(RECONNECT_INVALIDATIONS).toEqual([
+      ["bootstrap"],
+      ["runs"],
+      ["approvals"],
+      ["triggers", "armed"],
+    ]);
   });
 });

@@ -400,3 +400,15 @@ export function listTriggerSecrets(runtime: Runtime): string[] {
   }[];
   return rows.map((row) => row.signing_secret);
 }
+
+/** All currently armed webhook triggers, most recently armed first. Never serialize directly. */
+export function listArmedTriggers(runtime: Runtime): TriggerRuntime[] {
+  const rows = runtime.db
+    .prepare(
+      `SELECT ${TRIGGER_COLUMNS} FROM workflow_triggers
+       WHERE armed = 1
+       ORDER BY armed_at DESC, updated_at DESC`,
+    )
+    .all() as TriggerRow[];
+  return rows.map(mapRuntime);
+}
