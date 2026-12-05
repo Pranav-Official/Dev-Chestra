@@ -15,6 +15,8 @@ export interface Position {
   y: number;
 }
 
+export type LayoutDirection = "LR" | "TB";
+
 /** Inspector patches may carry any node field; id/type are preserved by the command. */
 export type NodePatch = Partial<WorkflowNode>;
 
@@ -42,6 +44,7 @@ export type EditorCommand =
   | { kind: "renameNode"; nodeId: string; name: string }
   | { kind: "moveNode"; nodeId: string; position: Position }
   | { kind: "moveNodes"; positions: Readonly<Record<string, Position>> }
+  | { kind: "autoLayout"; direction: LayoutDirection }
   | { kind: "connect"; connection: ConnectRequest }
   | { kind: "removeEdge"; edgeId: string }
   | { kind: "updateWorkflow"; patch: WorkflowMetaPatch }

@@ -1,4 +1,5 @@
 import { realpathSync } from "node:fs";
+import type { WorkflowTemplate } from "@devchestra/api";
 import {
   hashWorkflow,
   MAX_WORKFLOW_FILE_BYTES,
@@ -14,6 +15,7 @@ import {
 } from "@devchestra/schema";
 import { assertProjectPathAllowed } from "../browser/workflow.js";
 import { DevChestraError } from "../errors.js";
+import { buildBlueprintWorkflow } from "./blueprints.js";
 import {
   assertWorkflowId,
   createManagedFile,
@@ -61,7 +63,7 @@ export interface WorkflowDocumentView {
 export interface CreateWorkflowInput {
   name: string;
   id?: string;
-  template?: "blank" | "linear" | "linear-fake";
+  template?: WorkflowTemplate;
   workflow?: WorkflowFile;
 }
 
@@ -273,9 +275,7 @@ export class ManagedWorkflowService {
       const attempts = explicitId === null ? 100 : 1;
       for (let attempt = 0; attempt < attempts; attempt += 1) {
         const id = attempt === 0 ? baseId : `${baseId.slice(0, 60)}-${attempt + 1}`;
-        const file =
-          input.workflow ??
-          (template === "blank" ? blankTemplate(id, input.name) : linearTemplate(id, input.name));
+        const file = input.workflow ?? buildBlueprintWorkflow(template, id, input.name);
         const text = serializeOrThrow(file);
         assertSize(text);
         try {
@@ -509,61 +509,4 @@ function idFromName(name: string): string {
     .slice(0, 64)
     .replace(/-+$/u, "");
   return slug === "" ? "workflow" : slug;
-}
-
-function blankTemplate(id: string, name: string): WorkflowFile {
-  return {
-    schemaVersion: 1,
-    id,
-    name,
-    graph: { nodes: [], edges: [] },
-  };
-}
-
-function linearTemplate(id: string, name: string): WorkflowFile {
-  return {
-    schemaVersion: 1,
-    id,
-    name,
-    graph: {
-      nodes: [
-        {
-          id: "start",
-          type: "start",
-          name: "Start",
-          params: [],
-          ui: { x: 80, y: 160 },
-        },
-        {
-          id: "agent",
-          type: "agent",
-          name: "Agent",
-          ui: { x: 320, y: 160 },
-          cli: "codex",
-          prompt: "Say hello to the run.",
-          output: {
-            type: "object",
-            properties: {
-              message: { type: "string" },
-            },
-            required: ["message"],
-            additionalProperties: false,
-          },
-          permissions: { network: false, write: [] },
-        },
-        {
-          id: "end",
-          type: "end",
-          name: "End",
-          ui: { x: 560, y: 160 },
-          status: "success",
-          result: '{"message": agent.message}',
-        },
-      ],
-      edges: [
-        { id: "e1", from: "start", to: "agent" },
-        { id: "e2", from: "agent", to: "end" },
-      ],
-    },
-  };
 }

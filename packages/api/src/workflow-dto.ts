@@ -75,7 +75,17 @@ export const workflowDraftSchema = z.unknown().superRefine((value, ctx) => {
   if (!parsed.ok) ctx.addIssue({ code: "custom", message: parsed.error.message });
 }) as unknown as z.ZodType<WorkflowFile>;
 
-export const workflowTemplateSchema = z.enum(["blank", "linear", "linear-fake"]);
+export const WORKFLOW_TEMPLATES = [
+  "blank",
+  "linear",
+  "linear-fake",
+  "pr-review-router",
+  "test-fix-loop",
+  "parallel-audit",
+  "batch-triage",
+] as const;
+
+export const workflowTemplateSchema = z.enum(WORKFLOW_TEMPLATES);
 export type WorkflowTemplate = z.infer<typeof workflowTemplateSchema>;
 
 export interface CreateWorkflowRequest {

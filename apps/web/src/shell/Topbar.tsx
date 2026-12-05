@@ -1,12 +1,17 @@
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, Search } from "lucide-react";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { StatusPill } from "../ui/StatusPill.js";
+import { useCommandPaletteStore } from "./commandPaletteStore.js";
 import { ThemeToggle } from "./ThemeToggle.js";
 
 export interface Crumb {
   label: string;
   to?: string;
+}
+
+function isMacPlatform(): boolean {
+  return typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform);
 }
 
 export function Topbar({
@@ -20,6 +25,9 @@ export function Topbar({
   status?: { value: string; testId?: string };
   readonly?: boolean;
 }) {
+  const openPalette = useCommandPaletteStore((state) => state.openPalette);
+  const shortcutLabel = isMacPlatform() ? "⌘K" : "Ctrl+K";
+
   return (
     <header className="topbar">
       <nav className="crumbs" aria-label="Breadcrumbs">
@@ -50,6 +58,18 @@ export function Topbar({
         </span>
       ) : null}
       {actions}
+      <button
+        type="button"
+        className="topbar-cmd-trigger"
+        onClick={openPalette}
+        aria-label={`Open command palette (${shortcutLabel})`}
+        title={`Command palette (${shortcutLabel})`}
+        data-testid="command-palette-trigger"
+      >
+        <Search size={13} aria-hidden="true" />
+        <span className="topbar-cmd-label">Search…</span>
+        <kbd className="topbar-cmd-kbd">{shortcutLabel}</kbd>
+      </button>
       <ThemeToggle />
     </header>
   );

@@ -14,6 +14,7 @@ import type {
   EditorCommand,
   EditorSelection,
   EditorState,
+  LayoutDirection,
   NodePatch,
   Position,
 } from "./types.js";
@@ -37,6 +38,7 @@ export interface EditorModelActions {
   renameNode(nodeId: string, name: string): CommandOutcome;
   moveNode(nodeId: string, position: Position): CommandOutcome;
   moveNodes(positions: Readonly<Record<string, Position>>): CommandOutcome;
+  autoLayout(direction?: LayoutDirection): CommandOutcome;
   connect(source: string, target: string): CommandOutcome;
   removeSelection(selection?: EditorSelection): CommandOutcome;
   undo(): CommandOutcome;
@@ -85,6 +87,7 @@ export function createEditorModel(file: WorkflowFile): EditorModel {
     renameNode: (nodeId, name) => get().apply({ kind: "renameNode", nodeId, name }),
     moveNode: (nodeId, position) => get().apply({ kind: "moveNode", nodeId, position }),
     moveNodes: (positions) => get().apply({ kind: "moveNodes", positions }),
+    autoLayout: (direction = "LR") => get().apply({ kind: "autoLayout", direction }),
     connect: (source, target) => get().apply({ kind: "connect", connection: { source, target } }),
     removeSelection: (selection = get().selection) => {
       if (selection?.kind === "node") {
@@ -123,6 +126,7 @@ export function createEditorModel(file: WorkflowFile): EditorModel {
     renameNode: (nodeId, name) => store.getState().renameNode(nodeId, name),
     moveNode: (nodeId, position) => store.getState().moveNode(nodeId, position),
     moveNodes: (positions) => store.getState().moveNodes(positions),
+    autoLayout: (direction) => store.getState().autoLayout(direction),
     connect: (source, target) => store.getState().connect(source, target),
     removeSelection: (selection) => store.getState().removeSelection(selection),
     undo: () => store.getState().undo(),

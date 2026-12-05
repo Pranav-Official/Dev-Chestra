@@ -4,20 +4,28 @@ import {
   AlertTriangle,
   CheckCircle2,
   ChevronDown,
+  Copy,
+  Download,
   FilePlus2,
+  Info,
   Link2,
   MoreHorizontal,
   Trash2,
+  Upload,
   Workflow,
 } from "lucide-react";
-import { useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { classifyError } from "../api/client.js";
 import { queryKeys, useBootstrap, useProjectWorkflows, useWorkflowGroups } from "../api/hooks.js";
 import { describeWorkflowError, isConflictError, workflowApi } from "../editor/api/workflowApi.js";
 import { ConfirmDialog } from "../editor/controls/ConfirmDialog.js";
-import { CreateWorkflowDialog } from "../editor/controls/CreateWorkflowDialog.js";
+import {
+  CreateWorkflowDialog,
+  type CreateWorkflowDialogMode,
+} from "../editor/controls/CreateWorkflowDialog.js";
 import { RelinkProjectDialog } from "../editor/controls/RelinkProjectDialog.js";
+import { downloadWorkflowJson, nextDuplicateWorkflowId } from "../editor/utils/exportWorkflow.js";
 import { Topbar } from "../shell/Topbar.js";
 import { formatTime } from "../ui/format.js";
 import { ProjectHeader } from "../ui/ProjectHeader.js";
@@ -55,6 +63,7 @@ function ValidationStatus({ item }: { item: WorkflowListItem }) {
 export function WorkflowsPage() {
   const { pid = "" } = useParams();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const bootstrap = useBootstrap();
   const project = bootstrap.data?.projects.find((item) => item.id === pid);
@@ -62,10 +71,32 @@ export function WorkflowsPage() {
   const workflows = useProjectWorkflows(pid, canQuery);
   const groups = useWorkflowGroups(pid, canQuery);
   const [createOpen, setCreateOpen] = useState(false);
+  const [createMode, setCreateMode] = useState<CreateWorkflowDialogMode>("gallery");
   const [relinkOpen, setRelinkOpen] = useState(false);
   const [deleting, setDeleting] = useState<WorkflowListItem | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deletePending, setDeletePending] = useState(false);
+  const [rowActionBusy, setRowActionBusy] = useState<string | null>(null);
+  const [actionNotice, setActionNotice] = useState<{ kind: "info" | "error"; text: string } | null>(
+    null,
+  );
+
+  const openCreateDialog = (mode: CreateWorkflowDialogMode): void => {
+    setCreateMode(mode);
+    setCreateOpen(true);
+  };
+
+  useEffect(() => {
+    if (!canQuery) return;
+    const action = searchParams.get("create");
+    if (action === "gallery" || action === "import") {
+      setCreateMode(action);
+      setCreateOpen(true);
+      const next = new URLSearchParams(searchParams);
+      next.delete("create");
+      setSearchParams(next, { replace: true });
+    }
+  }, [canQuery, searchParams, setSearchParams]);
 
   const crumbs = [
     { label: "Projects", to: "/" },
@@ -76,8 +107,18 @@ export function WorkflowsPage() {
     <>
       <button
         type="button"
-        className="btn sm"
-        onClick={() => setCreateOpen(true)}
+        className="btn sm ghost"
+        onClick={() => openCreateDialog("import")}
+        disabled={!canQuery}
+        data-testid="import-workflow-btn"
+      >
+        <Upload size={14} aria-hidden="true" />
+        Import JSON
+      </button>
+      <button
+        type="button"
+        className="btn sm primary"
+        onClick={() => openCreateDialog("gallery")}
         disabled={!canQuery}
       >
         <FilePlus2 size={14} aria-hidden="true" />
@@ -137,6 +178,49 @@ export function WorkflowsPage() {
     void queryClient.invalidateQueries({ queryKey: queryKeys.workflows(pid) });
   };
 
+  const duplicateWorkflow = async (item: WorkflowListItem): Promise<void> => {
+    setRowActionBusy(item.id);
+    setActionNotice(null);
+    try {
+      const source = await workflowApi.get(pid, item.id);
+      const existingIds = new Set((workflows.data?.items ?? []).map((entry) => entry.id));
+      const nextId = nextDuplicateWorkflowId(item.id, existingIds);
+      const nextName = `${source.workflow.name} (Copy)`.slice(0, 200);
+      const created = await workflowApi.create(pid, {
+        id: nextId,
+        name: nextName,
+        workflow: {
+          ...source.workflow,
+          id: nextId,
+          name: nextName,
+        },
+      });
+      refetchList();
+      setActionNotice({
+        kind: "info",
+        text: `Duplicated "${item.name}" as "${created.workflow.name}" (${created.workflow.id}).`,
+      });
+    } catch (error) {
+      setActionNotice({ kind: "error", text: describeWorkflowError(error) });
+    } finally {
+      setRowActionBusy(null);
+    }
+  };
+
+  const exportWorkflow = async (item: WorkflowListItem): Promise<void> => {
+    setRowActionBusy(item.id);
+    setActionNotice(null);
+    try {
+      const doc = await workflowApi.get(pid, item.id);
+      downloadWorkflowJson(doc.workflow);
+      setActionNotice({ kind: "info", text: `Exported ${doc.workflow.id}.json.` });
+    } catch (error) {
+      setActionNotice({ kind: "error", text: describeWorkflowError(error) });
+    } finally {
+      setRowActionBusy(null);
+    }
+  };
+
   const confirmDelete = async (): Promise<void> => {
     if (deleting === null) return;
     setDeletePending(true);
@@ -182,6 +266,26 @@ export function WorkflowsPage() {
             </div>
           ) : null}
 
+          {actionNotice !== null ? (
+            <div
+              className={`banner ${actionNotice.kind === "error" ? "red" : "blue"}`}
+              role={actionNotice.kind === "error" ? "alert" : "status"}
+              data-testid="workflow-action-notice"
+              style={{ marginBottom: 14, borderRadius: "var(--radius)" }}
+            >
+              {actionNotice.kind === "error" ? (
+                <AlertTriangle size={15} aria-hidden="true" />
+              ) : (
+                <Info size={15} aria-hidden="true" />
+              )}
+              <span>{actionNotice.text}</span>
+              <span className="sp" />
+              <button type="button" className="btn sm ghost" onClick={() => setActionNotice(null)}>
+                Dismiss
+              </button>
+            </div>
+          ) : null}
+
           {!project.missing ? (
             <>
               {groups.data ? (
@@ -215,9 +319,13 @@ export function WorkflowsPage() {
                 <div className="card">
                   <EmptyState
                     title="No workflows yet"
-                    message="Create a blank workflow, then add start, agent, shell and end nodes on the canvas."
+                    message="Choose a curated blueprint, import JSON, or start from a blank canvas."
                   >
-                    <button type="button" className="btn" onClick={() => setCreateOpen(true)}>
+                    <button
+                      type="button"
+                      className="btn primary"
+                      onClick={() => openCreateDialog("gallery")}
+                    >
                       <FilePlus2 size={14} aria-hidden="true" />
                       New workflow
                     </button>
@@ -297,6 +405,33 @@ export function WorkflowsPage() {
                                         ) : null}
                                         <button
                                           type="button"
+                                          className="workflow-menu-item"
+                                          disabled={rowActionBusy === item.id}
+                                          onClick={(event) => {
+                                            event.currentTarget
+                                              .closest("details")
+                                              ?.removeAttribute("open");
+                                            void duplicateWorkflow(item);
+                                          }}
+                                        >
+                                          <Copy size={14} aria-hidden="true" /> Duplicate workflow
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className="workflow-menu-item"
+                                          disabled={rowActionBusy === item.id}
+                                          onClick={(event) => {
+                                            event.currentTarget
+                                              .closest("details")
+                                              ?.removeAttribute("open");
+                                            void exportWorkflow(item);
+                                          }}
+                                        >
+                                          <Download size={14} aria-hidden="true" /> Export JSON
+                                        </button>
+                                        <hr className="workflow-menu-sep" />
+                                        <button
+                                          type="button"
                                           className="workflow-menu-delete"
                                           onClick={() => {
                                             setDeleteError(null);
@@ -334,6 +469,7 @@ export function WorkflowsPage() {
       <CreateWorkflowDialog
         open={createOpen}
         projectId={pid}
+        initialMode={createMode}
         onClose={() => setCreateOpen(false)}
         onCreated={(document) => {
           setCreateOpen(false);

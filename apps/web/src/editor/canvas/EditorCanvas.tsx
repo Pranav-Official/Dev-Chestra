@@ -69,6 +69,8 @@ export interface EditorCanvasProps {
   onUndo?(): void;
   onRedo?(): void;
   onLoopOpen?(nodeId: string): void;
+  /** Increment to smoothly re-fit the canvas viewport (e.g., after auto-layout). */
+  fitViewTrigger?: number;
 }
 
 function issuesByNode(issues: readonly Issue[]): Map<string, Issue[]> {
@@ -310,6 +312,7 @@ export function EditorCanvas({
   onUndo,
   onRedo,
   onLoopOpen,
+  fitViewTrigger = 0,
 }: EditorCanvasProps) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const flowRef = useRef<ReactFlowInstance<EditorCanvasNode, EditorFlowEdge> | null>(null);
@@ -339,7 +342,7 @@ export function EditorCanvas({
     [file, onChange, onConnectionRejected],
   );
 
-  const fitView = useCallback(() => {
+  const fitView = useCallback((duration = 0) => {
     const flow = flowRef.current;
     const wrap = wrapRef.current;
     if (flow === null || wrap === null) return;
@@ -350,8 +353,22 @@ export function EditorCanvas({
     const width = Math.max(rect.width, 320);
     const height = Math.max(rect.height, 240);
     const viewport = getViewportForBounds(bounds, width, height, 0.35, 1.6, 0.18);
-    flow.setViewport(viewport, { duration: 0 });
+    const reducedMotion =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    flow.setViewport(viewport, { duration: reducedMotion ? 0 : duration });
   }, []);
+
+  const lastFitTrigger = useRef(fitViewTrigger);
+  useEffect(() => {
+    if (fitViewTrigger === lastFitTrigger.current) return;
+    lastFitTrigger.current = fitViewTrigger;
+    const frame = window.requestAnimationFrame(() => {
+      fitView(220);
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [fitView, fitViewTrigger]);
 
   useEffect(() => {
     if (fittedId.current === file.id) return;

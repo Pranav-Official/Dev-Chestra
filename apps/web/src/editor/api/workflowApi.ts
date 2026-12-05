@@ -42,7 +42,7 @@ export const workflowApi = {
 
   create(
     projectId: string,
-    input: { name: string; id?: string; template?: WorkflowTemplate },
+    input: { name: string; id?: string; template?: WorkflowTemplate; workflow?: WorkflowFile },
     options: { signal?: AbortSignal } = {},
   ): Promise<WorkflowDocumentResponse> {
     return api.createWorkflow(projectId, input, options);

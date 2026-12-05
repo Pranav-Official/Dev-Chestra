@@ -5,6 +5,10 @@ import { AlertTriangle, Info, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useBlocker, useNavigate } from "react-router-dom";
 import { useStore } from "zustand";
+import {
+  type CommandPaletteAction,
+  useCommandPaletteStore,
+} from "../../shell/commandPaletteStore.js";
 import { Topbar } from "../../shell/Topbar.js";
 import { ProviderStateProvider } from "../../ui/providerState.js";
 import {
@@ -21,12 +25,39 @@ import { Inspector } from "../inspector/index.js";
 import { useAvailableClis } from "../inspector/model/useAvailableClis.js";
 import type { BufferValidity } from "../inspector/types.js";
 import { createEditorModel } from "../model/index.js";
-import type { CommandOutcome } from "../model/types.js";
+import type { CommandOutcome, LayoutDirection } from "../model/types.js";
 import { PollTriggerControl } from "../poll/PollTriggerControl.js";
 import { PROBE_NAME_DEFAULT } from "../poll/probe.js";
+import { downloadWorkflowJson } from "../utils/exportWorkflow.js";
 import { WebhookTriggerControl } from "../webhook/WebhookTriggerControl.js";
 import { EditorHeader } from "./EditorHeader.js";
 import { useEditorValidation } from "./useEditorValidation.js";
+
+const ADDABLE_NODE_COMMANDS: readonly { type: string; label: string; description: string }[] = [
+  { type: "start", label: "Add Start node", description: "Workflow entry point and inputs" },
+  { type: "agent", label: "Add Agent node", description: "Run an AI coding agent step" },
+  { type: "shell", label: "Add Shell node", description: "Execute a shell command" },
+  { type: "gate", label: "Add Gate node", description: "Route execution by expression" },
+  { type: "join", label: "Add Join node", description: "Merge parallel or alternate branches" },
+  { type: "approval", label: "Add Approval node", description: "Pause for human review" },
+  { type: "decision", label: "Add Decision node", description: "Route using a decision model" },
+  { type: "loop", label: "Add Loop node", description: "Repeat steps until a condition holds" },
+  { type: "foreach", label: "Add For each node", description: "Process each item in a collection" },
+  { type: "workflow", label: "Add Workflow node", description: "Run a reusable child workflow" },
+  { type: "end", label: "Add End node", description: "Finish the workflow run" },
+];
+
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return (
+    tag === "INPUT" ||
+    tag === "TEXTAREA" ||
+    tag === "SELECT" ||
+    target.isContentEditable ||
+    target.closest("[contenteditable='true']") !== null
+  );
+}
 
 type ConflictAction = "reload" | "overwrite";
 
@@ -93,6 +124,8 @@ export function WorkflowEditor({
   const [buffer, setBuffer] = useState<BufferValidity>({ valid: true });
   const [notice, setNotice] = useState<string | null>(null);
   const [issuesOpen, setIssuesOpen] = useState(false);
+  const [layoutDirection, setLayoutDirection] = useState<LayoutDirection>("LR");
+  const [fitViewTrigger, setFitViewTrigger] = useState(0);
   const [loopBodyOpenRequest, setLoopBodyOpenRequest] = useState<string | null>(null);
   const clearLoopBodyOpenRequest = useCallback(() => setLoopBodyOpenRequest(null), []);
   const [runOpen, setRunOpen] = useState(false);
@@ -158,6 +191,19 @@ export function WorkflowEditor({
     commit(model.getState().redo());
   }, [commit, model]);
 
+  const handleAutoLayout = useCallback(
+    (direction: LayoutDirection) => {
+      setLayoutDirection(direction);
+      commit(model.getState().autoLayout(direction));
+      setFitViewTrigger((count) => count + 1);
+    },
+    [commit, model],
+  );
+
+  const handleExport = useCallback(() => {
+    downloadWorkflowJson(model.getFile());
+  }, [model]);
+
   const onBufferValidityChange = useCallback(
     (state: BufferValidity) => {
       setBuffer(state);
@@ -187,6 +233,129 @@ export function WorkflowEditor({
     }
     return ok;
   }, [controller, model]);
+
+  // Global Shift+L shortcut for one-click auto-layout when not typing in a field.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (!event.shiftKey || event.key.toLowerCase() !== "l") return;
+      if (isEditableElement(event.target)) return;
+      if (useCommandPaletteStore.getState().open) return;
+      if (model.getFile().graph.nodes.length === 0) return;
+      event.preventDefault();
+      handleAutoLayout(layoutDirection);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleAutoLayout, layoutDirection, model]);
+
+  // Register contextual editor actions in the global Command Palette.
+  const hasStartNode = file.graph.nodes.some((item) => item.type === "start");
+  const hasNodes = file.graph.nodes.length > 0;
+  const runDisabledForPalette =
+    buffer.valid === false ||
+    !validation.current ||
+    validation.report?.ok === false ||
+    autosave.status === "conflict";
+  const saveDisabledForPalette =
+    autosave.status === "saving" ||
+    autosave.status === "blocked" ||
+    autosave.status === "conflict" ||
+    autosave.status === "loading";
+
+  useEffect(() => {
+    const editorActions: CommandPaletteAction[] = [
+      {
+        id: "editor:tidy-layout-lr",
+        group: "Editor",
+        label: "Tidy layout (Left → Right)",
+        description: "Auto-arrange nodes horizontally and fit view",
+        keywords: ["layout", "auto", "tidy", "arrange", "horizontal", "lr"],
+        shortcut: "Shift+L",
+        icon: "layout",
+        disabled: !hasNodes,
+        run: () => handleAutoLayout("LR"),
+      },
+      {
+        id: "editor:tidy-layout-tb",
+        group: "Editor",
+        label: "Tidy layout (Top → Bottom)",
+        description: "Auto-arrange nodes vertically and fit view",
+        keywords: ["layout", "auto", "tidy", "arrange", "vertical", "tb"],
+        icon: "layout",
+        disabled: !hasNodes,
+        run: () => handleAutoLayout("TB"),
+      },
+      {
+        id: "editor:save",
+        group: "Editor",
+        label: "Save workflow",
+        description: "Write the current workflow draft to disk",
+        keywords: ["save", "persist"],
+        icon: "save",
+        disabled: saveDisabledForPalette,
+        run: () => void save(),
+      },
+      {
+        id: "editor:run",
+        group: "Editor",
+        label: "Run workflow",
+        description: "Review inputs and start a workflow run",
+        keywords: ["run", "execute", "start"],
+        icon: "play",
+        disabled: runDisabledForPalette,
+        run: () => setRunOpen(true),
+      },
+      {
+        id: "editor:export-json",
+        group: "Editor",
+        label: "Export workflow JSON",
+        description: `Download ${file.id}.json`,
+        keywords: ["export", "download", "json"],
+        icon: "download",
+        run: handleExport,
+      },
+      {
+        id: "editor:toggle-issues",
+        group: "Editor",
+        label: issuesOpen ? "Hide validation issues" : "Show validation issues",
+        description: "Toggle the validation issue list in the editor header",
+        keywords: ["validation", "issues", "errors", "warnings"],
+        icon: "alert",
+        run: () => setIssuesOpen((open) => !open),
+      },
+      ...ADDABLE_NODE_COMMANDS.filter((item) => item.type !== "start" || !hasStartNode).map(
+        (item): CommandPaletteAction => ({
+          id: `editor:add-${item.type}`,
+          group: "Add Node",
+          label: item.label,
+          description: item.description,
+          keywords: ["add", "node", item.type],
+          icon: "plus",
+          run: () => commit(model.getState().addNode(item.type)),
+        }),
+      ),
+    ];
+    useCommandPaletteStore.getState().setContextualActions(editorActions);
+  }, [
+    commit,
+    file.id,
+    handleAutoLayout,
+    handleExport,
+    hasNodes,
+    hasStartNode,
+    issuesOpen,
+    model,
+    runDisabledForPalette,
+    save,
+    saveDisabledForPalette,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      useCommandPaletteStore.getState().clearContextualActions();
+    };
+  }, []);
 
   const prepareRun = useCallback(async (): Promise<RunPreparation> => {
     if (buffer.valid === false) {
@@ -370,6 +539,10 @@ export function WorkflowEditor({
         onRedo={redo}
         onSave={() => void save()}
         onRun={() => setRunOpen(true)}
+        onAutoLayout={handleAutoLayout}
+        layoutDirection={layoutDirection}
+        onChangeLayoutDirection={setLayoutDirection}
+        onExport={handleExport}
         webhook={
           <WebhookTriggerControl
             projectId={pid}
@@ -467,6 +640,7 @@ export function WorkflowEditor({
               onConnectionRejected={(message) => setNotice(message)}
               onUndo={undo}
               onRedo={redo}
+              fitViewTrigger={fitViewTrigger}
             />
           </div>
           <Inspector
