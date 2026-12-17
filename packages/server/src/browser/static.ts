@@ -47,8 +47,8 @@ const APP_ROUTE_PATTERNS = [
   /^\/p\/[^/?#]+\/runs(?:\/.*)?$/,
   /^\/p\/[^/?#]+\/compare(?:[?#].*)?$/,
   /^\/p\/[^/?#]+\/r\/[^/?#]+(?:\/.*)?$/,
-  /^\/settings(?:\/(?:providers|models|usage|execution))?(?:[?#].*)?$/,
-  /^\/p\/[^/?#]+\/settings(?:\/(?:providers|models|usage|execution))?(?:[?#].*)?$/,
+  /^\/settings(?:\/(?:providers|models|usage|execution|sources))?(?:[?#].*)?$/,
+  /^\/p\/[^/?#]+\/settings(?:\/(?:providers|models|usage|execution|sources))?(?:[?#].*)?$/,
 ];
 
 function within(root: string, candidate: string): boolean {

@@ -260,7 +260,10 @@ export async function runSingleAttempt(
   const execRoot = realpathSync.native(ctx.deps.dataDir);
   // The exec scope pins the real workspace directory; resume re-mints it from the current workspace.
   const shellCwd = shellPolicy === undefined ? undefined : realpathSync.native(workspace.dir);
-  const shellEnv = shellPolicy === undefined ? undefined : ctx.baseEnv("fake");
+  const shellEnv =
+    shellPolicy === undefined ? undefined : ctx.baseEnv("fake", ctx.runtimeEnv(run, workspace.dir));
+  const runtimeEnv = ctx.runtimeEnv(run, workspace.dir);
+  const workflowDirs = ctx.workflowDirs(run);
   // The token must outlive a policy exec that started near the end of the run; the
   // policy deadline can exceed the node timeout.
   const shellDeadlineMs =
@@ -448,7 +451,7 @@ export async function runSingleAttempt(
       adapter.id === "fake" && loop.mode === "resume" && !existsSync(fakeCheckpoint as string)
         ? "fresh"
         : loop.mode;
-    const baseEnv = prepared.baseEnv;
+    const baseEnv = { ...prepared.baseEnv, ...ctx.runtimeEnv(run, workspace.dir) };
     const request = {
       mode: effectiveMode,
       ...(effectiveMode === "resume" && loop.sessionId !== undefined
@@ -465,7 +468,8 @@ export async function runSingleAttempt(
         )[],
         ...(shell === undefined ? {} : { shell }),
         ...(shellPolicy === undefined ? {} : { shellPolicy }),
-        extraReadDirs: [],
+        // Frozen bundle reads only; shell policy itself is never widened.
+        extraReadDirs: workflowDirs === null ? [] : [workflowDirs.workflowDir],
       },
       limits: { timeoutMs },
       mcp: {
@@ -473,6 +477,7 @@ export async function runSingleAttempt(
         command: ctx.deps.nodeBin,
         args: [ctx.deps.mcpShimEntry],
         env: {
+          ...runtimeEnv,
           DEVCHESTRA_EXEC_TOKEN: issued.token,
           DEVCHESTRA_GATEWAY_URL: ctx.deps.gateway.url,
           DEVCHESTRA_TOOLSET: "agent",

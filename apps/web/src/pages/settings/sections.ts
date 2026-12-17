@@ -1,4 +1,4 @@
-import { BarChart3, Gauge, Layers, Plug } from "lucide-react";
+import { BarChart3, FolderGit2, Gauge, Layers, Plug } from "lucide-react";
 
 /**
  * Settings pages in nav order. The page and the sidebar menu both read this list.
@@ -9,6 +9,7 @@ export const SETTINGS_SECTIONS = [
   { id: "providers", label: "Providers", icon: Plug },
   { id: "models", label: "Model tiers", icon: Layers },
   { id: "execution", label: "Execution", icon: Gauge },
+  { id: "sources", label: "Workflow sources", icon: FolderGit2 },
 ] as const;
 
 export function settingsPath(pid: string | undefined, id: string): string {

@@ -38,4 +38,5 @@ export * from "./webhook-dto.js";
 export * from "./workflow-client.js";
 export * from "./workflow-dto.js";
 export * from "./workflow-groups.js";
+export * from "./workflow-source-dto.js";
 export * from "./workspace-dto.js";

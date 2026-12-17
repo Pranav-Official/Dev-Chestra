@@ -87,7 +87,7 @@ function outcomeLabel(outcome: PollOutcome | null): string {
 }
 
 function triggerRowKey(item: ArmedTriggerRow): string {
-  return `${item.kind}:${item.projectId}:${item.workflowId}`;
+  return `${item.kind}:${item.projectId}:${item.sourceBindingId ?? "builtin"}:${item.workflowId}`;
 }
 
 export function HomePage() {
@@ -102,10 +102,17 @@ export function HomePage() {
 
   const disarmMutation = useMutation({
     mutationFn: async (item: ArmedTriggerRow) => {
+      const sourceBindingId = item.sourceBindingId ?? undefined;
       if (item.kind === "polling") {
-        await api.disarmPollTrigger(item.projectId, item.workflowId);
-      } else {
+        if (sourceBindingId === undefined) {
+          await api.disarmPollTrigger(item.projectId, item.workflowId);
+        } else {
+          await api.disarmPollTrigger(item.projectId, item.workflowId, { sourceBindingId });
+        }
+      } else if (sourceBindingId === undefined) {
         await api.disarmWebhookTrigger(item.projectId, item.workflowId);
+      } else {
+        await api.disarmWebhookTrigger(item.projectId, item.workflowId, { sourceBindingId });
       }
       return item;
     },
@@ -117,9 +124,19 @@ export function HomePage() {
     },
     onSettled: (_data, _error, item) => {
       if (item.kind === "polling") {
-        void invalidatePollTrigger(queryClient, item.projectId, item.workflowId);
+        void invalidatePollTrigger(
+          queryClient,
+          item.projectId,
+          item.workflowId,
+          item.sourceBindingId ?? undefined,
+        );
       } else {
-        void invalidateWebhookTrigger(queryClient, item.projectId, item.workflowId);
+        void invalidateWebhookTrigger(
+          queryClient,
+          item.projectId,
+          item.workflowId,
+          item.sourceBindingId ?? undefined,
+        );
       }
       void queryClient.invalidateQueries({ queryKey: queryKeys.armedTriggers });
     },
@@ -420,7 +437,11 @@ export function HomePage() {
                         <tr key={key} data-testid={`armed-trigger-${item.kind}-${item.workflowId}`}>
                           <td>
                             <Link
-                              to={`/p/${item.projectId}/w/${item.workflowId}`}
+                              to={
+                                item.sourceBindingId === null || item.sourceBindingId === undefined
+                                  ? `/p/${item.projectId}/w/${item.workflowId}`
+                                  : `/p/${item.projectId}/w/${item.workflowId}?sourceBindingId=${encodeURIComponent(item.sourceBindingId)}`
+                              }
                               className="home-run-link"
                             >
                               {item.kind === "polling" ? (
@@ -430,6 +451,12 @@ export function HomePage() {
                               )}
                               {item.workflowName}
                             </Link>
+                            {item.sourceBindingId === null ||
+                            item.sourceBindingId === undefined ? null : (
+                              <span className="pill" style={{ marginLeft: 8 }}>
+                                {item.sourceBindingId}
+                              </span>
+                            )}
                           </td>
                           <td className="muted">{item.projectName}</td>
                           <td>
@@ -559,7 +586,18 @@ export function HomePage() {
                             <PlayCircle size={14} aria-hidden="true" />#{run.runNumber}
                           </Link>
                         </td>
-                        <td className="home-workflow">{run.workflowName ?? run.workflowId}</td>
+                        <td className="home-workflow">
+                          {run.workflowName ?? run.workflowId}
+                          {run.sourceAlias !== null && run.sourceAlias !== undefined ? (
+                            <span className="pill" style={{ marginLeft: 6 }}>
+                              {run.sourceAlias}
+                            </span>
+                          ) : run.sourceBindingId !== null && run.sourceBindingId !== undefined ? (
+                            <span className="pill" style={{ marginLeft: 6 }}>
+                              External source
+                            </span>
+                          ) : null}
+                        </td>
                         <td className="muted">{run.projectName}</td>
                         <td>
                           <StatusPill status={run.status} />

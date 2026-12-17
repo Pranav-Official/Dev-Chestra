@@ -151,7 +151,49 @@ export interface WorkflowResolver {
   resolve(
     projectId: string,
     workflowId: string,
+    context?: WorkflowResolveContext,
   ): Promise<Result<ResolvedChildWorkflow, DevChestraError>>;
+}
+
+/** Source context carried through the freeze walker. Bare ids are built-in. */
+export interface WorkflowResolveContext {
+  readonly sourceBindingId?: string;
+  readonly bundleDigest?: string;
+  readonly alias?: string | null;
+}
+
+/**
+ * Frozen external-workflow provenance supplied at launch. Persisted on the
+ * run (execution revision rides in the store snapshotId column) and inherited
+ * by same-source children. `bundleDigest` + `executionRevision` are required
+ * for external launches; script-only edits change the revision.
+ */
+export interface RunSourceProvenanceInput {
+  readonly sourceBindingId: string;
+  readonly workflowId: string;
+  readonly workflowSourceId?: string | null;
+  readonly sourceAlias?: string | null;
+  readonly bundleDigest: string;
+  readonly executionRevision: string;
+  readonly layoutVersion?: number;
+  readonly workflowRelativePath?: string | null;
+}
+
+/**
+ * Materializes a retained canonical bundle into a private per-run copy and
+ * verifies its integrity. Implemented by the server bundle service; the
+ * engine never reads a live source checkout.
+ */
+export interface WorkflowAssetPort {
+  materialize(request: {
+    bundleDigest: string;
+    runId: string;
+    dataDir: string;
+  }): Promise<Result<{ workflowDir: string; runDataDir: string }, DevChestraError>>;
+  verify?(request: {
+    bundleDigest: string;
+    workflowDir: string;
+  }): Promise<Result<true, DevChestraError>>;
 }
 
 /**
@@ -200,6 +242,8 @@ export interface EngineDeps {
   readonly mcpResolver?: McpResolver;
   /** Project-bound child workflow reader; required when a plan contains workflow/foreach bodies. */
   readonly workflowResolver?: WorkflowResolver;
+  /** Frozen-bundle materializer for external-source runs; required when a launch carries provenance. */
+  readonly workflowAssets?: WorkflowAssetPort;
   /** Model-tier mapping for agent nodes that name a tier. Without it such a workflow cannot launch. */
   readonly modelTiers?: ModelTierSource;
 }
@@ -227,6 +271,10 @@ export interface StartRunInput {
   readonly idempotency?: RunIdempotency;
   /** Frozen transitive child workflow snapshots (id -> NormalizedWorkflow). Composed by server/CLI or the engine freeze walker. */
   readonly workflowDependencies?: Readonly<Record<string, unknown>>;
+  /** Explicit stable source selector. Must match sourceProvenance.bindingId when both are set. */
+  readonly sourceBindingId?: string;
+  /** Frozen external-source provenance; requires a configured workflowAssets port. */
+  readonly sourceProvenance?: RunSourceProvenanceInput;
   /** Set for webhook deliveries: claimed and armed-checked in the run's transaction. */
   readonly delivery?: WebhookDeliveryClaim;
 }
@@ -269,6 +317,9 @@ export interface ProbePollInput {
   readonly timeoutMs: number;
   /** Probe node timeout in minutes. Defaults to 1, the tightest engine step. */
   readonly timeoutMin?: number;
+  /** Armed external-source provenance: probes run from the armed bundle, never the live checkout. */
+  readonly sourceBindingId?: string;
+  readonly sourceProvenance?: RunSourceProvenanceInput;
 }
 
 export interface ProbePollResult {

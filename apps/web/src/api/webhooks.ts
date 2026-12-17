@@ -11,7 +11,10 @@ import { api, classifyError } from "./client.js";
 
 /** Query keys for webhook triggers and the global settings that govern their queue. */
 export const webhookKeys = {
-  trigger: (projectId: string, workflowId: string) => ["webhook", projectId, workflowId] as const,
+  trigger: (projectId: string, workflowId: string, sourceBindingId?: string) =>
+    sourceBindingId === undefined
+      ? (["webhook", projectId, workflowId] as const)
+      : (["webhook", projectId, sourceBindingId, workflowId] as const),
   executionSettings: ["settings", "execution"] as const,
   webhookSettings: ["settings", "webhooks"] as const,
 };
@@ -20,9 +23,12 @@ export function invalidateWebhookTrigger(
   queryClient: QueryClient,
   projectId: string,
   workflowId: string,
+  sourceBindingId?: string,
 ): Promise<void> {
   return Promise.all([
-    queryClient.invalidateQueries({ queryKey: webhookKeys.trigger(projectId, workflowId) }),
+    queryClient.invalidateQueries({
+      queryKey: webhookKeys.trigger(projectId, workflowId, sourceBindingId),
+    }),
     queryClient.invalidateQueries({ queryKey: ["triggers", "armed"] }),
   ]).then(() => undefined);
 }
@@ -51,10 +57,13 @@ export function describeWebhookFailure(error: unknown): WebhookFailure {
   };
 }
 
-export function useWebhookTrigger(projectId: string, workflowId: string) {
+export function useWebhookTrigger(projectId: string, workflowId: string, sourceBindingId?: string) {
   return useQuery({
-    queryKey: webhookKeys.trigger(projectId, workflowId),
-    queryFn: ({ signal }) => api.getWebhookTrigger(projectId, workflowId, { signal }),
+    queryKey: webhookKeys.trigger(projectId, workflowId, sourceBindingId),
+    queryFn: ({ signal }) =>
+      sourceBindingId === undefined
+        ? api.getWebhookTrigger(projectId, workflowId, { signal })
+        : api.getWebhookTrigger(projectId, workflowId, { signal, sourceBindingId }),
     enabled: projectId !== "" && workflowId !== "",
     staleTime: 5_000,
     retry: false,
@@ -66,54 +75,88 @@ export function useWebhookTrigger(projectId: string, workflowId: string) {
  * invalidates the query on settle, so a failed refresh (which records
  * refreshError on the server) shows up too.
  */
-export function useArmWebhookTrigger(projectId: string, workflowId: string) {
+export function useArmWebhookTrigger(
+  projectId: string,
+  workflowId: string,
+  sourceBindingId?: string,
+) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: () => api.armWebhookTrigger(projectId, workflowId),
+    mutationFn: () =>
+      sourceBindingId === undefined
+        ? api.armWebhookTrigger(projectId, workflowId)
+        : api.armWebhookTrigger(projectId, workflowId, { sourceBindingId }),
     onSuccess: (response) => {
-      queryClient.setQueryData(webhookKeys.trigger(projectId, workflowId), response.status);
+      queryClient.setQueryData(
+        webhookKeys.trigger(projectId, workflowId, sourceBindingId),
+        response.status,
+      );
     },
     onSettled: () => {
-      void invalidateWebhookTrigger(queryClient, projectId, workflowId);
+      void invalidateWebhookTrigger(queryClient, projectId, workflowId, sourceBindingId);
     },
   });
 }
 
-export function useDisarmWebhookTrigger(projectId: string, workflowId: string) {
+export function useDisarmWebhookTrigger(
+  projectId: string,
+  workflowId: string,
+  sourceBindingId?: string,
+) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: () => api.disarmWebhookTrigger(projectId, workflowId),
+    mutationFn: () =>
+      sourceBindingId === undefined
+        ? api.disarmWebhookTrigger(projectId, workflowId)
+        : api.disarmWebhookTrigger(projectId, workflowId, { sourceBindingId }),
     onSuccess: (status: WebhookTriggerStatus) => {
-      queryClient.setQueryData(webhookKeys.trigger(projectId, workflowId), status);
+      queryClient.setQueryData(webhookKeys.trigger(projectId, workflowId, sourceBindingId), status);
     },
     onSettled: () => {
-      void invalidateWebhookTrigger(queryClient, projectId, workflowId);
+      void invalidateWebhookTrigger(queryClient, projectId, workflowId, sourceBindingId);
     },
   });
 }
 
-export function useRotateWebhookTrigger(projectId: string, workflowId: string) {
+export function useRotateWebhookTrigger(
+  projectId: string,
+  workflowId: string,
+  sourceBindingId?: string,
+) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: () => api.rotateWebhookTrigger(projectId, workflowId),
+    mutationFn: () =>
+      sourceBindingId === undefined
+        ? api.rotateWebhookTrigger(projectId, workflowId)
+        : api.rotateWebhookTrigger(projectId, workflowId, { sourceBindingId }),
     onSuccess: (response) => {
-      queryClient.setQueryData(webhookKeys.trigger(projectId, workflowId), response.status);
+      queryClient.setQueryData(
+        webhookKeys.trigger(projectId, workflowId, sourceBindingId),
+        response.status,
+      );
     },
     onSettled: () => {
-      void invalidateWebhookTrigger(queryClient, projectId, workflowId);
+      void invalidateWebhookTrigger(queryClient, projectId, workflowId, sourceBindingId);
     },
   });
 }
 
-export function useRefreshWebhookTrigger(projectId: string, workflowId: string) {
+export function useRefreshWebhookTrigger(
+  projectId: string,
+  workflowId: string,
+  sourceBindingId?: string,
+) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: () => api.refreshWebhookTrigger(projectId, workflowId),
+    mutationFn: () =>
+      sourceBindingId === undefined
+        ? api.refreshWebhookTrigger(projectId, workflowId)
+        : api.refreshWebhookTrigger(projectId, workflowId, { sourceBindingId }),
     onSuccess: (status: WebhookTriggerStatus) => {
-      queryClient.setQueryData(webhookKeys.trigger(projectId, workflowId), status);
+      queryClient.setQueryData(webhookKeys.trigger(projectId, workflowId, sourceBindingId), status);
     },
     onSettled: () => {
-      void invalidateWebhookTrigger(queryClient, projectId, workflowId);
+      void invalidateWebhookTrigger(queryClient, projectId, workflowId, sourceBindingId);
     },
   });
 }

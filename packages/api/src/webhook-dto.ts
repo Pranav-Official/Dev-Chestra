@@ -24,6 +24,12 @@ export type WebhookIssue = z.infer<typeof webhookIssueSchema>;
 export const webhookTriggerStatusSchema = strict({
   /** Whether the saved workflow's start node declares webhook support. */
   supported: z.boolean(),
+  /** External source binding this trigger belongs to; null/absent = built-in source. */
+  sourceBindingId: z.string().nullable().optional(),
+  /** Frozen bundle digest of the armed revision; null for built-in/legacy arms. */
+  bundleDigest: z.string().nullable().optional(),
+  /** Execution revision covering definitions + assets; null for built-in/legacy arms. */
+  executionRevision: z.string().nullable().optional(),
   armed: z.boolean(),
   state: webhookTriggerStateSchema,
   /** Null until the first arm. Stable across disarm, rotate and re-arm. */

@@ -9,7 +9,7 @@ Use when: triggers — `start.polling` and `start.webhook` trigger blocks, armin
 - A workflow starts manually by default. Add `polling` and/or `webhook` blocks to the `start` node to allow timer polls and HTTP deliveries to start runs of the saved workflow.
 - Both are closed over the saved revision: arming pins the armed revision. Editing the workflow (or a transitively called child) makes the trigger `stale`; refresh re-pins. An invalid saved workflow makes it `invalid`, and the last valid armed revision keeps serving until refreshed or disarmed.
 - Either block may be present with `enabled: false` while authoring. The browser reports `supported` from the saved file and `off`/`current`/`stale`/`invalid` (`polling` adds `failing` while the last probe failed).
-- Management is browser/API only: `GET/POST .../workflows/<id>/polling[/arm|/disarm|/refresh|/probe-now]`, `GET/POST .../workflows/<id>/webhook[/arm|/disarm|/rotate|/refresh]`, plus `GET/PUT /api/settings/webhooks`. There are no agent-CLI trigger commands; use `devchestra skill ops` for the CLI lifecycle.
+- Management is available in the browser Trigger controls, HTTP API (`GET/POST .../workflows/<id>/polling[/arm|/disarm|/refresh|/probe-now]`, `GET/POST .../workflows/<id>/webhook[/arm|/disarm|/rotate|/refresh]`, `GET /api/triggers/armed`, plus `GET/PUT /api/settings/webhooks`), and agent CLI: `devchestra webhook status|arm|disarm|rotate|refresh <WORKFLOW|ALIAS:WORKFLOW> --project <dir> [--source ALIAS]`, `devchestra poll status|arm|disarm|refresh|probe <WORKFLOW|ALIAS:WORKFLOW> --project <dir> [--source ALIAS]` (`poll arm` requires `--interval SECONDS`), and `devchestra trigger list`. External-source triggers use `--source`/`ALIAS:WORKFLOW`; refresh rebuilds the frozen bundle from source changes while a failed refresh keeps the previous armed revision.
 
 ## `start.polling`: timer probe that returns start params
 
@@ -75,4 +75,4 @@ Use when: triggers — `start.polling` and `start.webhook` trigger blocks, armin
 - [ ] No start param named `found` or `dedupeKey` when `polling` is declared.
 - [ ] Probe has no `{{ }}` in `command`/`prompt`; shell probe has no `workspace`/`allowFailure`; agent probe has no `output`/`workspace`/`context`/`promptFile`.
 - [ ] Every `webhook.paramMapping` target is a declared param and every path parses (`body.` depth <= 8, allowlisted `headers.`).
-- [ ] No secrets in the workflow file. Tell the user arming/URL/secret/interval are browser-UI steps, and `probe-now` is the safe dry run for polling.
+- [ ] No secrets in the workflow file. Arming URL/secret/interval are explicit UI/CLI/API steps (`webhook arm`, `webhook rotate`, `poll arm`, `poll probe`); tell the user before arming, and treat `poll probe` as the safe dry run for polling.

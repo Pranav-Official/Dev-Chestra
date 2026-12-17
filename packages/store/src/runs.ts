@@ -114,6 +114,62 @@ function readWorkspace(raw: string | null): RunWorkspaceBinding | null {
   return value;
 }
 
+interface RunSourceColumns {
+  sourceBindingId: string | null;
+  workflowSourceId: string | null;
+  workflowRelativePath: string | null;
+  sourceAlias: string | null;
+  sourceBundleDigest: string | null;
+  sourceSnapshotId: string | null;
+}
+
+function sourceString(value: string | null | undefined, field: string, max = 512): string | null {
+  if (value === undefined || value === null) return null;
+  if (
+    typeof value !== "string" ||
+    value.length === 0 ||
+    value.length > max ||
+    value.includes("\0")
+  ) {
+    fail("E_VALIDATION", `source.${field} must be a non-empty string of at most ${max} characters`);
+  }
+  return value;
+}
+
+/**
+ * Validates caller-supplied source provenance. A present bindingId must name
+ * an existing binding of this project (detached bindings stay readable for
+ * history but are rejected for new runs by requiring them active here).
+ */
+function sourceFor(runtime: Runtime, input: CreateRunInput): RunSourceColumns {
+  const source = input.source ?? {};
+  const columns: RunSourceColumns = {
+    sourceBindingId: sourceString(source.sourceBindingId, "sourceBindingId", 128),
+    workflowSourceId: sourceString(source.workflowSourceId, "workflowSourceId", 128),
+    workflowRelativePath: sourceString(source.workflowRelativePath, "workflowRelativePath", 1024),
+    sourceAlias: sourceString(source.sourceAlias, "sourceAlias", 128),
+    sourceBundleDigest: sourceString(source.bundleDigest, "bundleDigest", 512),
+    sourceSnapshotId: sourceString(source.snapshotId, "snapshotId", 512),
+  };
+  if (columns.sourceBindingId !== null) {
+    const binding = runtime.db
+      .prepare(`SELECT project_id, detached_at FROM project_workflow_sources WHERE id = ?`)
+      .get(columns.sourceBindingId) as
+      | { project_id: string; detached_at: number | null }
+      | undefined;
+    if (binding === undefined || binding.project_id !== input.projectId) {
+      fail("E_VALIDATION", "source.sourceBindingId does not belong to this project", {
+        sourceBindingId: columns.sourceBindingId,
+      });
+    }
+    // Detached bindings remain acceptable here: child runs of an already
+    // accepted parent inherit provenance after a mid-run detach. New manual
+    // starts are refused earlier, at source resolution.
+    void binding.detached_at;
+  }
+  return columns;
+}
+
 /** Backpressure for manual and webhook runs; checked inside the caller's transaction. */
 function assertQueueHasRoom(runtime: Runtime): void {
   const { maxQueueDepth } = getExecutionSettings(runtime);
@@ -140,6 +196,7 @@ export function createRun(
   const duplicate = checkIdempotency(runtime, input);
   if (duplicate !== null) return duplicate;
   const workspace = workspaceFor(input);
+  const source = sourceFor(runtime, input);
   const queued = options.queued === true;
   if (queued) assertQueueHasRoom(runtime);
 
@@ -178,8 +235,9 @@ export function createRun(
       `INSERT INTO runs
          (id, project_id, workflow_id, run_number, kind, status, workflow_hash,
           snapshot_json, snapshot_raw, params_json, budgets_json, base_sha,
-          workspace_json, created_at)
-       VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?)`,
+          workspace_json, created_at, source_binding_id, workflow_source_id,
+          workflow_relative_path, source_alias, source_bundle_digest, source_snapshot_id)
+       VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       runId,
@@ -195,6 +253,12 @@ export function createRun(
       input.baseSha ?? null,
       workspace === null ? null : JSON.stringify(workspace),
       now(runtime),
+      source.sourceBindingId,
+      source.workflowSourceId,
+      source.workflowRelativePath,
+      source.sourceAlias,
+      source.sourceBundleDigest,
+      source.sourceSnapshotId,
     );
 
   const created: EventDraft = {
@@ -209,6 +273,16 @@ export function createRun(
       params: (input.params ?? {}) as JsonObject,
       budgets: (input.budgets ?? {}) as JsonObject,
       ...(input.baseSha === undefined ? {} : { baseSha: input.baseSha }),
+      ...(source.sourceBindingId === null
+        ? {}
+        : {
+            sourceBindingId: source.sourceBindingId,
+            workflowSourceId: source.workflowSourceId,
+            workflowRelativePath: source.workflowRelativePath,
+            sourceAlias: source.sourceAlias,
+            sourceBundleDigest: source.sourceBundleDigest,
+            sourceSnapshotId: source.sourceSnapshotId,
+          }),
       kind,
     },
   };
@@ -263,20 +337,64 @@ export function pruneProbeRuns(
   projectId: string,
   workflowId: string,
   keep: number,
+  sourceBindingId?: string | null,
 ): number {
   if (!Number.isSafeInteger(keep) || keep < 0) {
     fail("E_VALIDATION", "keep must be a non-negative safe integer");
   }
+  const clause = sourceBindingClause(runtime, projectId, sourceBindingId, "");
+  const params: unknown[] = [projectId, workflowId, ...clause.params];
   const result = runtime.db
     .prepare(
       `DELETE FROM runs WHERE id IN (
          SELECT id FROM runs
-         WHERE project_id = ? AND workflow_id = ? AND kind = 'poll_probe'
+         WHERE project_id = ? AND workflow_id = ? AND kind = 'poll_probe' ${clause.sql}
          ORDER BY created_at DESC, id DESC
          LIMIT -1 OFFSET ?)`,
     )
-    .run(projectId, workflowId, keep) as { changes: number };
+    .run(...params, keep) as { changes: number };
   return result.changes;
+}
+
+/**
+ * SQL condition (over `runs`, optionally aliased) for an optional binding
+ * filter. Omitted binding = no condition (legacy all-bindings behavior).
+ * Built-in spellings (null/""/"builtin") match legacy NULL-provenance rows
+ * plus the project's built-in binding row, and never external rows.
+ */
+export function sourceBindingClause(
+  runtime: Runtime,
+  projectId: string,
+  sourceBindingId: string | null | undefined,
+  alias: string,
+): { sql: string; params: unknown[] } {
+  if (sourceBindingId === undefined) return { sql: "", params: [] };
+  const column = `${alias}source_binding_id`;
+  const row =
+    projectId === ""
+      ? undefined
+      : (runtime.db
+          .prepare(
+            "SELECT id FROM project_workflow_sources WHERE project_id = ? AND kind = 'builtin' AND detached_at IS NULL",
+          )
+          .get(projectId) as { id: string } | undefined);
+  const sentinel =
+    sourceBindingId === null || sourceBindingId === "" || sourceBindingId === "builtin";
+  if (sentinel || (row !== undefined && sourceBindingId === row.id)) {
+    if (row === undefined) return { sql: `AND ${column} IS NULL`, params: [] };
+    return {
+      sql: `AND (${column} IS NULL OR ${column} = ?)`,
+      params: [row.id],
+    };
+  }
+  return { sql: `AND ${column} = ?`, params: [sourceBindingId] };
+}
+
+export function builtInBindingId(runtime: Runtime, projectId: string): string | null {
+  const row = runtime.db
+    .prepare("SELECT id FROM project_workflow_sources WHERE project_id = ? AND kind = 'builtin'")
+    .get(projectId) as { id: string } | undefined;
+  return row?.id ?? null;
 }
 
 interface RunRecordRow {
@@ -287,6 +405,12 @@ interface RunRecordRow {
   project_path: string;
   project_kind: "git" | "folder";
   workflow_id: string;
+  source_binding_id: string | null;
+  workflow_source_id: string | null;
+  workflow_relative_path: string | null;
+  source_alias: string | null;
+  source_bundle_digest: string | null;
+  source_snapshot_id: string | null;
   run_number: number;
   kind: "run" | "node_test" | "poll_probe";
   status: string;
@@ -310,7 +434,9 @@ interface RunRecordRow {
 }
 
 const RUN_SELECT = `SELECT r.id, r.project_id, p.name AS project_name, p.path AS project_path,
-  p.kind AS project_kind, r.workflow_id, r.run_number, r.kind, r.status, r.workflow_hash,
+  p.kind AS project_kind, r.workflow_id, r.source_binding_id, r.workflow_source_id,
+  r.workflow_relative_path, r.source_alias, r.source_bundle_digest, r.source_snapshot_id,
+  r.run_number, r.kind, r.status, r.workflow_hash,
   r.snapshot_json, r.snapshot_raw, r.params_json, r.budgets_json, r.base_sha,
   r.workspace_json, r.created_at,
   r.started_at, r.ended_at, r.pause_reason, r.cost_usd, r.tokens, r.active_ms, r.paused_ms,
@@ -328,6 +454,12 @@ function mapRunRecord(row: RunRecordRow): RunRecord {
       kind: row.project_kind,
     },
     workflowId: row.workflow_id,
+    sourceBindingId: row.source_binding_id,
+    workflowSourceId: row.workflow_source_id,
+    workflowRelativePath: row.workflow_relative_path,
+    sourceAlias: row.source_alias,
+    sourceBundleDigest: row.source_bundle_digest,
+    sourceSnapshotId: row.source_snapshot_id,
     runNumber: row.run_number,
     kind: row.kind,
     status: row.status,

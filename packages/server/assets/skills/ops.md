@@ -48,7 +48,7 @@ Workflow `budget` and `supervisor`; node `supervise` other than `default`; node 
 ### Pre-flight checklist
 
 - [ ] `schemaVersion` is `1`; `id` matches `^[a-z0-9-]{1,64}$` and the file name; `name` is non-empty.
-- [ ] No unknown keys; no `budget`, `supervisor`, `env`, `cliOptions`, `context`, per-node `workspace`, `promptFile`.
+- [ ] No unknown keys; no `budget`, `supervisor`, `env`, `cliOptions`, `context`, per-node `workspace`. Built-in managed runs still reject `promptFile`; manifest-based external workflow sources may use clean source-root-relative `.md` prompt paths.
 - [ ] One `start`, at least one `end`, every node reachable and able to reach an end, no cycles.
 - [ ] Node ids match `^[a-z][a-z0-9_]{0,47}$` and are unique; edge ids are unique.
 - [ ] Every non-join node has at most one inbound edge; every `end` has at most one; joins have exactly one edge per declared input, addressed as `join.input`.
@@ -76,7 +76,33 @@ For human review, use `approval list --run <run-id>` and `approval show <run-id>
 
 Agent commands print JSON, and watch prints JSONL. Use `devchestra project --help` for the command overview. Usage data is only as complete as the providers report; do not infer that missing cost information means a run is free.
 
-Polling and webhook triggers are declared in the workflow file (`devchestra skill triggers`) but armed, refreshed, rotated, and probed in the browser Trigger controls / API. The agent CLI has no trigger commands; do not invent `polling`/`webhook` CLI subcommands.
+Polling and webhook triggers are declared in the workflow file (`devchestra skill triggers`) and can be managed from the browser Trigger controls, the HTTP API, or the agent CLI: `devchestra webhook status|arm|disarm|rotate|refresh <WORKFLOW>` and `devchestra poll status|arm|disarm|refresh|probe <WORKFLOW>` with `--project` and optional `--source ALIAS` (`poll arm` requires `--interval SECONDS`); `devchestra trigger list` lists armed triggers across projects. External-source triggers refresh explicitly after script/prompt edits; failed refresh keeps the prior armed revision.
+
+## External workflow sources (shared local checkouts)
+
+A workflow source is a separate local checkout with an optional `devchestra-source.json` manifest:
+
+```json
+{ "version": 1, "workflowsDir": "workflows", "bundlePaths": ["workflows", "scripts", "prompts", "resources"] }
+```
+
+Manifest paths are clean, relative, contained POSIX paths. `workflowsDir` must be covered by `bundlePaths`. Symlinks, hard links, nested Git checkouts/submodules, credential-looking files (`.env*`, `*.pem`, `*.key`, `id_rsa*`, `credentials*`) and special files are rejected; `.git` is excluded. Files are frozen per run into a content-addressed bundle; do not write generated output into the source or bundle. For manifest sources, `promptFile` is source-root-relative (`.md`) and resolved from the frozen bundle. Bare workflow IDs always mean the built-in project source; external workflows always use `--source ALIAS` or CLI presentation `ALIAS:WORKFLOW`. `workflow` JSON `id` stays bare.
+
+Register/attach/manage local sources (direct local store; no server required):
+
+```sh
+devchestra workflow-source register <path> [--name team] --data-dir <dir> --json
+devchestra workflow-source list|show <id|name> --data-dir <dir> --json
+devchestra workflow-source relink <id|name> <new-path> --data-dir <dir> --json
+devchestra workflow-source remove <id|name> --data-dir <dir> --json
+devchestra project workflow-source register-and-attach <path> --project <dir> --alias automation [--name team] [--edit-mode editable|read-only] [--disabled] --data-dir <dir> --json
+devchestra project workflow-source attach <id|name> --project <dir> --alias automation [--edit-mode editable|read-only] [--disabled] --data-dir <dir> --json
+devchestra project workflow-source list|show <alias|bindingId> --project <dir> --data-dir <dir> --json
+devchestra project workflow-source update <alias|bindingId> --project <dir> [--alias a] [--edit-mode editable|read-only] [--enabled|--disabled] [--default] --data-dir <dir> --json
+devchestra project workflow-source detach <alias|bindingId> --project <dir> --data-dir <dir> --json
+```
+
+Source-aware server CLI usage (agent commands print JSON with `contractVersion: 1`; requires a running server): `workflow list|show|get|create|update|save|validate|delete|duplicate|archive-runs` accept `--source ALIAS` (and `ALIAS:ID` where an id is accepted); `run start ALIAS:WORKFLOW --project <dir> [--workspace project|new-worktree|existing-worktree]` starts from the frozen source bundle while cwd remains the selected product workspace; `run list --source ALIAS` filters history; `project run-summaries --project <dir> --source ALIAS` reads sidebar-style summaries. Read-only bindings reject create/save/delete; disabled/missing sources reject runs; detaching blocks new runs/triggers but accepted runs retain frozen bundles and can resume. An external `promptFile` is resolved from the frozen source bundle; no mutable source reads happen on resume.
 
 ## Discovery, tests, and uncertain-shell recovery
 

@@ -5,6 +5,7 @@ import { ExecutionPanel } from "./settings/ExecutionPanel.js";
 import { ModelsPanel } from "./settings/ModelsPanel.js";
 import { ProvidersPanel } from "./settings/ProvidersPanel.js";
 import { SETTINGS_SECTIONS, settingsPath } from "./settings/sections.js";
+import { WorkflowSourcesPanel } from "./settings/WorkflowSourcesPanel.js";
 import { UsagePanel } from "./UsagePanel.js";
 
 /** One panel per registry id. A new section without an entry here fails the typecheck. */
@@ -13,6 +14,7 @@ const PANELS: Record<(typeof SETTINGS_SECTIONS)[number]["id"], ComponentType> = 
   models: ModelsPanel,
   usage: UsagePanel,
   execution: ExecutionPanel,
+  sources: WorkflowSourcesPanel,
 };
 
 export function SettingsPage() {
@@ -40,7 +42,7 @@ export function SettingsPage() {
           <div className="page-head">
             <div className="grow">
               <h1>Settings</h1>
-              <p>Providers, model tiers, token use, cost and run execution.</p>
+              <p>Providers, model tiers, workflow sources, token use, cost and run execution.</p>
             </div>
           </div>
           <div className="row wrap" style={{ gap: 24, alignItems: "flex-start" }}>

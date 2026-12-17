@@ -1,3 +1,4 @@
+import { workflowGroupKey } from "@devchestra/core";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import {
   Activity,
@@ -25,6 +26,7 @@ import brandWordmark from "../../../../assets/images/base-logo-type.svg";
 import { api, classifyError } from "../api/client.js";
 import { queryKeys, useApprovalsInbox, useBootstrap } from "../api/hooks.js";
 import type { RunSummary } from "../api/types.js";
+import { isExternalSource } from "../api/workflowSources.js";
 import { workflowApi } from "../editor/api/workflowApi.js";
 import { SETTINGS_SECTIONS, settingsPath } from "../pages/settings/sections.js";
 import { statusLabel } from "../ui/StatusPill.js";
@@ -33,9 +35,12 @@ import { GithubMark, REPO_URL, StarNudge } from "./StarNudge.js";
 
 interface WorkflowNav {
   id: string;
+  key: string;
   name: string;
   managed: boolean;
   runs: RunSummary[];
+  sourceBindingId: string | null;
+  sourceAlias: string | null;
 }
 
 function RunIndicator({ status }: { status: string }) {
@@ -119,8 +124,52 @@ export function Sidebar() {
   const workflowQueries = useQueries({
     queries: projects.map((project) => ({
       queryKey: queryKeys.sidebarWorkflows(project.id),
-      queryFn: ({ signal }: { signal: AbortSignal }) =>
-        workflowApi.list(project.id, { limit: 200 }, { signal }),
+      queryFn: async ({ signal }: { signal: AbortSignal }) => {
+        let bindings: import("@devchestra/api").ProjectWorkflowSourceView[] | null = null;
+        try {
+          bindings = (await api.listProjectWorkflowSources(project.id, { signal })).items;
+        } catch {
+          bindings = null;
+        }
+        if (bindings === null || bindings.length === 0) {
+          return workflowApi.list(project.id, { limit: 200 }, { signal });
+        }
+        const pages = await Promise.all(
+          bindings.map(async (binding) => {
+            const sourceBindingId = binding.kind === "builtin" ? undefined : binding.bindingId;
+            try {
+              const page =
+                sourceBindingId === undefined
+                  ? await workflowApi.list(project.id, { limit: 200 }, { signal })
+                  : await workflowApi.list(project.id, { limit: 200 }, { signal, sourceBindingId });
+              return {
+                binding,
+                items:
+                  binding.kind === "builtin"
+                    ? page.items
+                    : page.items.map((item) => ({
+                        ...item,
+                        sourceBindingId: item.sourceBindingId ?? binding.bindingId,
+                        workflowSourceId: item.workflowSourceId ?? binding.sourceId,
+                        sourceAlias: item.sourceAlias ?? binding.alias,
+                        sourceKind: item.sourceKind ?? binding.kind,
+                        editMode: item.editMode ?? binding.editMode,
+                      })),
+                nextCursor: page.nextCursor,
+              };
+            } catch (error) {
+              if (binding.kind === "builtin") throw error;
+              return { binding, items: [], nextCursor: null };
+            }
+          }),
+        );
+        return {
+          items: pages.flatMap((page) => page.items),
+          nextCursor: pages.some((page) => page.nextCursor !== null)
+            ? (pages.find((page) => page.nextCursor !== null)?.nextCursor ?? null)
+            : null,
+        };
+      },
       enabled: !project.missing,
       staleTime: 5_000,
       retry: false as const,
@@ -180,7 +229,7 @@ export function Sidebar() {
   return (
     <aside className="sidebar" aria-label="Projects, workflows and runs">
       <div className="sidebar-top">
-        <div className="brand" aria-label="DevChestra">
+        <div className="brand" role="img" aria-label="DevChestra">
           <img className="brand-mark" src={brandMark} alt="" />
           <img className="brand-wordmark" src={brandWordmark} alt="" />
         </div>
@@ -294,17 +343,36 @@ export function Sidebar() {
         {projects.map((project, index) => {
           const projectPath = `/p/${project.id}/workflows`;
           const workflows = new Map<string, WorkflowNav>();
-          for (const item of workflowQueries[index]?.data?.items ?? [])
-            workflows.set(item.id, { id: item.id, name: item.name, managed: true, runs: [] });
+          const navKey = (sourceBindingId: string | null, workflowId: string): string =>
+            `${sourceBindingId ?? "builtin"}:${workflowId}`;
+          for (const item of workflowQueries[index]?.data?.items ?? []) {
+            const external = isExternalSource(item);
+            const sourceBindingId = external ? (item.sourceBindingId ?? null) : null;
+            const key = navKey(sourceBindingId, item.id);
+            workflows.set(key, {
+              id: item.id,
+              key,
+              name: item.name,
+              managed: true,
+              runs: [],
+              sourceBindingId,
+              sourceAlias: external ? (item.sourceAlias ?? null) : null,
+            });
+          }
           for (const run of runQueries[index]?.data?.items ?? []) {
-            const workflow = workflows.get(run.workflowId) ?? {
+            const sourceBindingId = run.sourceBindingId ?? null;
+            const key = navKey(sourceBindingId, run.workflowId);
+            const workflow = workflows.get(key) ?? {
               id: run.workflowId,
+              key,
               name: run.workflowName ?? run.workflowId,
               managed: false,
               runs: [],
+              sourceBindingId,
+              sourceAlias: run.sourceAlias ?? null,
             };
             workflow.runs.push(run);
-            workflows.set(workflow.id, workflow);
+            workflows.set(key, workflow);
           }
           return (
             <div key={project.id} className="nav-project">
@@ -355,7 +423,12 @@ export function Sidebar() {
                   const members = [...workflows.values()]
                     .filter((workflow) => {
                       const membership = workflow.managed
-                        ? groupQueries[index]?.data?.document.memberships[workflow.id]
+                        ? groupQueries[index]?.data?.document.memberships[
+                            workflowGroupKey({
+                              sourceBindingId: workflow.sourceBindingId,
+                              workflowId: workflow.id,
+                            })
+                          ]
                         : undefined;
                       const valid = (groupQueries[index]?.data?.document.groups ?? []).some(
                         (g) => g.id === membership,
@@ -382,21 +455,31 @@ export function Sidebar() {
                         hidden={group.id !== "" && closedGroups.has(key)}
                       >
                         {members.map((workflow) => {
-                          const key = `${project.id}-${workflow.id}`;
-                          const editorPath = `/p/${project.id}/w/${workflow.id}`;
-                          const historyPath = `/p/${project.id}/runs?workflow=${encodeURIComponent(workflow.id)}`;
+                          const key = `${project.id}-${workflow.sourceBindingId ?? "builtin"}-${workflow.id}`;
+                          const sourceQuery =
+                            workflow.sourceBindingId === null
+                              ? ""
+                              : `&sourceBindingId=${encodeURIComponent(workflow.sourceBindingId)}`;
+                          const editorPath =
+                            workflow.sourceBindingId === null
+                              ? `/p/${project.id}/w/${workflow.id}`
+                              : `/p/${project.id}/w/${workflow.id}?sourceBindingId=${encodeURIComponent(workflow.sourceBindingId)}`;
+                          const historyPath =
+                            workflow.sourceBindingId === null
+                              ? `/p/${project.id}/runs?workflow=${encodeURIComponent(workflow.id)}`
+                              : `/p/${project.id}/runs?workflow=${encodeURIComponent(workflow.id)}${sourceQuery}`;
                           const expanded = openWorkflows.has(key);
                           const activeRuns = workflow.runs.filter(
-                            (run) => run.status === "running" || run.status === "validating",
+                            (run) => run.status === "running",
                           );
                           const waitingApprovalRuns = workflow.runs.filter(
                             (run) => run.status === "waiting_approval",
                           );
                           const selected = workflow.managed
-                            ? location.pathname === editorPath
+                            ? location.pathname + location.search === editorPath
                             : location.pathname + location.search === historyPath;
                           return (
-                            <div key={workflow.id}>
+                            <div key={workflow.key}>
                               <div className="nav-tree-row nav-workflow-row">
                                 {disclosure(workflow.name, expanded, `nav-${key}`, () =>
                                   toggleWorkflow(key),
@@ -422,6 +505,11 @@ export function Sidebar() {
                                 >
                                   <GitBranch size={13} aria-hidden="true" />
                                   <span className="nm">{workflow.name}</span>
+                                  {workflow.sourceBindingId === null ? null : (
+                                    <span className="sub" title="Workflow source">
+                                      {workflow.sourceAlias ?? "external"}
+                                    </span>
+                                  )}
                                   {waitingApprovalRuns.length > 0 ? (
                                     <span
                                       className="nav-workflow-approval"
@@ -436,6 +524,7 @@ export function Sidebar() {
                                   {activeRuns.length > 0 ? (
                                     <span
                                       className="nav-workflow-active"
+                                      role="img"
                                       title={`${activeRuns.length} active ${activeRuns.length === 1 ? "run" : "runs"}`}
                                       aria-label={`${activeRuns.length} active ${activeRuns.length === 1 ? "run" : "runs"}`}
                                     >
@@ -453,6 +542,7 @@ export function Sidebar() {
                                 <WorkspaceActions
                                   projectId={project.id}
                                   workflowId={workflow.id}
+                                  sourceBindingId={workflow.sourceBindingId}
                                   name={workflow.name}
                                 />
                               </div>

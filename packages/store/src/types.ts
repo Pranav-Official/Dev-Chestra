@@ -53,6 +53,66 @@ export interface RelinkProjectInput {
   missing?: boolean;
 }
 
+export interface WorkflowSourceRecord {
+  id: string;
+  kind: "local-checkout";
+  name: string | null;
+  /** Canonical (realpath) local root. Machine-specific; never exported as portable config. */
+  canonicalRoot: string;
+  createdAt: number;
+  updatedAt: number;
+  removedAt: number | null;
+}
+
+export interface ProjectWorkflowSourceBindingRecord {
+  id: string;
+  projectId: string;
+  /** Null only for the built-in binding. */
+  sourceId: string | null;
+  kind: "builtin" | "local-checkout";
+  /** Null only for the built-in binding. Unique per project among active bindings. */
+  alias: string | null;
+  enabled: boolean;
+  editMode: "editable" | "read-only";
+  /** Default destination for newly created workflows (presentation preference). */
+  isDefault: boolean;
+  layoutRevision: number;
+  createdAt: number;
+  updatedAt: number;
+  detachedAt: number | null;
+}
+
+export interface RegisterWorkflowSourceInput {
+  /** Server-validated canonical root. Re-registering a root revives its stable id. */
+  canonicalRoot: string;
+  name?: string | null;
+  /** Explicit id (tests/composition); defaults to a minted `wfs_…` id. */
+  id?: string;
+}
+
+export interface RelinkWorkflowSourceInput {
+  sourceId: string;
+  /** Server-validated canonical root. */
+  canonicalRoot: string;
+}
+
+export interface AttachWorkflowSourceInput {
+  projectId: string;
+  sourceId: string;
+  alias: string;
+  editMode?: "editable" | "read-only";
+  enabled?: boolean;
+}
+
+export interface UpdateWorkflowSourceBindingInput {
+  projectId: string;
+  bindingId: string;
+  alias?: string;
+  enabled?: boolean;
+  editMode?: "editable" | "read-only";
+  isDefault?: boolean;
+}
+
 /** Trusted caller-supplied launch metadata. The store never recomputes the fingerprint. */
 export interface IdempotencyInput {
   /** Defaults to projectId. A different scope is rejected so keys cannot cross projects. */
@@ -77,6 +137,12 @@ export interface CreateRunInput {
   workspace?: RunWorkspaceBinding;
   /** Optional durable idempotency claim, committed atomically with the run. */
   idempotency?: IdempotencyInput;
+  /**
+   * Immutable external-source provenance for this run. Omitted = built-in
+   * legacy. When `sourceBindingId` is present it must name an existing
+   * binding of this project.
+   */
+  source?: import("@devchestra/core").WorkflowRunSourceProvenance;
 }
 
 export interface CreateRunResult {
@@ -357,6 +423,13 @@ export interface RunRecord {
   id: RunId;
   project: { id: string; name: string; path: string; kind: "git" | "folder" };
   workflowId: string;
+  /** External-source provenance snapshot; nulls on legacy built-in runs. */
+  sourceBindingId?: string | null;
+  workflowSourceId?: string | null;
+  workflowRelativePath?: string | null;
+  sourceAlias?: string | null;
+  sourceBundleDigest?: string | null;
+  sourceSnapshotId?: string | null;
   runNumber: number;
   kind: "run" | "node_test" | "poll_probe";
   status: string;
@@ -390,6 +463,13 @@ export interface RunSummary {
   projectPath: string;
   projectKind: "git" | "folder";
   workflowId: string;
+  /** External-source provenance; nulls on legacy built-in runs. */
+  sourceBindingId?: string | null;
+  workflowSourceId?: string | null;
+  workflowRelativePath?: string | null;
+  sourceAlias?: string | null;
+  sourceBundleDigest?: string | null;
+  sourceSnapshotId?: string | null;
   workflowHash: string;
   runNumber: number;
   kind: "run" | "node_test" | "poll_probe";
@@ -408,6 +488,11 @@ export interface RunListFilters {
   archived?: boolean;
   projectId?: string;
   workflowId?: string;
+  /**
+   * Restrict to one source binding. `"builtin"`/null-equivalent matches
+   * legacy NULL rows plus the project's built-in binding; omit for all.
+   */
+  sourceBindingId?: string | null;
   /** One status or a list; empty means no status filter. */
   status?: RunStatus | readonly RunStatus[];
   cursor?: string;

@@ -134,6 +134,12 @@ export interface WorkflowDocumentResponse {
   etag: string;
   relativeFile: string;
   validation: ValidationReport;
+  /** Owning source binding; present on source-aware responses. */
+  sourceBindingId?: string | null;
+  workflowSourceId?: string | null;
+  sourceAlias?: string | null;
+  editMode?: "editable" | "read-only";
+  sourceKind?: "builtin" | "local-checkout";
 }
 
 export const workflowDocumentResponseSchema = strict({
@@ -142,6 +148,11 @@ export const workflowDocumentResponseSchema = strict({
   etag: etagSchema,
   relativeFile: relativeWorkflowFileSchema,
   validation: validationReportSchema,
+  sourceBindingId: z.string().min(1).max(128).nullable().optional(),
+  workflowSourceId: z.string().min(1).max(128).nullable().optional(),
+  sourceAlias: z.string().min(1).max(128).nullable().optional(),
+  editMode: z.enum(["editable", "read-only"]).optional(),
+  sourceKind: z.enum(["builtin", "local-checkout"]).optional(),
 }) as unknown as z.ZodType<WorkflowDocumentResponse>;
 
 export interface WorkflowValidationSummary {
@@ -164,6 +175,11 @@ export interface WorkflowListItem {
   etag: string;
   updatedAt: number;
   validationSummary?: WorkflowValidationSummary;
+  sourceBindingId?: string | null;
+  workflowSourceId?: string | null;
+  sourceAlias?: string | null;
+  editMode?: "editable" | "read-only";
+  sourceKind?: "builtin" | "local-checkout";
 }
 
 export const workflowListItemSchema = strict({
@@ -174,6 +190,11 @@ export const workflowListItemSchema = strict({
   etag: etagSchema,
   updatedAt: epochMsSchema,
   validationSummary: workflowValidationSummarySchema.optional(),
+  sourceBindingId: z.string().min(1).max(128).nullable().optional(),
+  workflowSourceId: z.string().min(1).max(128).nullable().optional(),
+  sourceAlias: z.string().min(1).max(128).nullable().optional(),
+  editMode: z.enum(["editable", "read-only"]).optional(),
+  sourceKind: z.enum(["builtin", "local-checkout"]).optional(),
 }) as unknown as z.ZodType<WorkflowListItem>;
 
 export interface WorkflowListResponse {
@@ -189,6 +210,8 @@ export const workflowListResponseSchema = strict({
 export const workflowListQuerySchema = strict({
   cursor: cursorQuerySchema,
   limit: limitQuerySchema,
+  /** Explicit source selector; omitted selects the built-in project source. */
+  sourceBindingId: z.string().min(1).max(128).optional(),
 });
 
 export type WorkflowListQuery = z.infer<typeof workflowListQuerySchema>;

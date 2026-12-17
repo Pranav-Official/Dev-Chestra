@@ -476,7 +476,10 @@ export function normalizeWorkflow(
   file: WorkflowFile,
   options: NormalizeOptions = {},
 ): Result<NormalizedWorkflow, DevChestraError> {
-  const report = validateWorkflow(file);
+  const report = validateWorkflow(
+    file,
+    options.allowSourcePromptPaths === true ? { allowSourcePromptPaths: true } : {},
+  );
   if (!report.ok) {
     const first = report.errors[0];
     return err(

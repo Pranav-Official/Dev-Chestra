@@ -248,7 +248,10 @@ describe("skill.md embedded examples", () => {
       ])
         expect(triggers).toContain(needle);
       expect(skillTemplate("nodes-core").toString("utf8")).toContain("skill triggers");
-      expect(skillTemplate("ops").toString("utf8")).toContain("no trigger commands");
+      const ops = skillTemplate("ops").toString("utf8");
+      expect(ops).toContain("devchestra webhook status|arm|disarm|rotate|refresh");
+      expect(ops).toContain("devchestra poll status|arm|disarm|refresh|probe");
+      expect(ops).toContain("--source ALIAS");
     });
   });
 

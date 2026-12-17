@@ -34,6 +34,7 @@ import {
   issue,
   promptFilePath,
   retryBounds,
+  sourcePromptFilePath,
   timeoutBounds,
   workspaceProblem,
 } from "./validate-support.js";
@@ -313,15 +314,20 @@ export function validateSingleNode(
       );
     }
     if (agent.promptFile !== undefined) {
-      if (
-        typeof agent.promptFile !== "string" ||
-        !promptFilePath({ id: fileId } as never, agent.promptFile)
-      ) {
+      const validPromptFile =
+        typeof agent.promptFile === "string" &&
+        (ctx.allowSourcePromptPaths === true
+          ? sourcePromptFilePath(agent.promptFile) ||
+            promptFilePath({ id: fileId } as never, agent.promptFile)
+          : promptFilePath({ id: fileId } as never, agent.promptFile));
+      if (!validPromptFile) {
         addError(
           issue(
             "error",
             "E_PROMPT_FILE",
-            `promptFile '${String(agent.promptFile)}' must be a relative .md file inside '${fileId}.prompts/'.`,
+            ctx.allowSourcePromptPaths === true
+              ? `promptFile '${String(agent.promptFile)}' must be a clean relative .md path inside the workflow source.`
+              : `promptFile '${String(agent.promptFile)}' must be a relative .md file inside '${fileId}.prompts/'.`,
             `${pointer}/promptFile`,
             node.id,
           ),

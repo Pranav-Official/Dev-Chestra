@@ -55,6 +55,24 @@ export function promptFilePath(file: WorkflowFile, value: string): boolean {
   return PROMPT_FILE.test(name);
 }
 
+/** Source-root-relative clean `.md` path for manifest-based external sources. */
+export function sourcePromptFilePath(value: unknown): boolean {
+  if (typeof value !== "string" || value.length === 0 || value.length > 1024) return false;
+  if (
+    value.startsWith("/") ||
+    value.includes("\\") ||
+    value.includes("\0") ||
+    !value.toLowerCase().endsWith(".md")
+  ) {
+    return false;
+  }
+  const segments = value.split("/");
+  if (segments.some((segment) => segment.length === 0 || segment === "." || segment === "..")) {
+    return false;
+  }
+  return PROMPT_FILE.test(segments[segments.length - 1] as string);
+}
+
 export function issue(
   severity: "error" | "warning",
   code: string,

@@ -1,7 +1,15 @@
 import { z } from "zod";
 
 const groupId = z.string().regex(/^grp_[a-f0-9]{24}$/u);
-const workflowId = z.string().regex(/^[a-z0-9-]{1,64}$/u);
+/**
+ * Membership keys are presentation keys, not workflow ids: bare workflow id
+ * for the built-in source, `<bindingId>:<workflowId>` for external sources
+ * (see workflowGroupKey in @devchestra/core).
+ */
+const workflowId = z
+  .string()
+  .regex(/^(?:[A-Za-z0-9_-]{1,128}:)?[a-z0-9-]{1,64}$/u)
+  .refine((key) => !key.startsWith("builtin:"), "built-in memberships use the bare workflow id");
 export const workflowGroupsDocumentSchema = z
   .object({
     version: z.literal(1),

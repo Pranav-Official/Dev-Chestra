@@ -38,6 +38,12 @@ export type PollOutcome = z.infer<typeof pollOutcomeSchema>;
 export const pollTriggerStatusSchema = strict({
   /** Whether the saved workflow's start node declares polling. */
   supported: z.boolean(),
+  /** External source binding this trigger belongs to; null/absent = built-in source. */
+  sourceBindingId: z.string().nullable().optional(),
+  /** Frozen bundle digest of the armed revision; null for built-in/legacy arms. */
+  bundleDigest: z.string().nullable().optional(),
+  /** Execution revision covering definitions + assets; null for built-in/legacy arms. */
+  executionRevision: z.string().nullable().optional(),
   armed: z.boolean(),
   state: pollTriggerStateSchema,
   /** Null until the first arm. Kept across disarm and re-arm. */

@@ -33,6 +33,7 @@ export type {
   RunSummary,
   StartRunCommand,
   StartRunResponse,
+  StartRunSourceProvenance,
   TranscriptLine,
   TranscriptPage,
   WorkspaceView,
@@ -131,6 +132,36 @@ export {
   type WebhookServiceDeps,
 } from "./webhooks/service.js";
 export {
+  BUNDLE_LAYOUT_VERSION,
+  type BundleFileEntry,
+  type BundleLimits,
+  type BundleManifest,
+  type CapturedFile,
+  type CapturedSource,
+  executionRevisionFor,
+  legacyLayout,
+  type PreparedWorkflowExecution,
+  type PreparedWorkflowFile,
+  parseSourceManifest,
+  type SourceLayout,
+  WorkflowBundleService,
+  type WorkflowBundleServiceDeps,
+  type WorkflowBundleStorePort,
+} from "./workflow-sources/bundles.js";
+export {
+  canonicalSourceRoot,
+  type ManagedWorkflowSourceView,
+  type ResolvedWorkflowSource,
+  readSourceManifest,
+  type WorkflowSourceRegistryPort,
+  WorkflowSourceService,
+  type WorkflowSourceServiceDeps,
+} from "./workflow-sources/registry.js";
+export {
+  mountWorkflowSourceRoutes,
+  type WorkflowSourceRouteDeps,
+} from "./workflow-sources/routes.js";
+export {
   assertWorkflowId,
   MAX_WORKFLOW_BYTES,
   WORKFLOW_ID_PATTERN,
@@ -148,6 +179,8 @@ export {
   type WorkflowDocumentView,
   type WorkflowListItemView,
   type WorkflowProject,
+  type WorkflowSourceFields,
+  type WorkflowSourceSelector,
   type WorkflowValidationSummary,
 } from "./workflows/service.js";
 export {

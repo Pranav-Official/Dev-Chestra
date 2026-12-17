@@ -37,6 +37,26 @@ function workflowName(snapshot: unknown): string | null {
   return typeof name === "string" ? name : null;
 }
 
+function sourceFields(run: RunRecord | StoreRunSummary): Partial<RunSummary> {
+  const source = run as {
+    sourceBindingId?: string | null;
+    workflowSourceId?: string | null;
+    workflowRelativePath?: string | null;
+    sourceAlias?: string | null;
+    sourceBundleDigest?: string | null;
+    sourceSnapshotId?: string | null;
+  };
+  if (source.sourceBindingId === undefined || source.sourceBindingId === null) return {};
+  return {
+    sourceBindingId: source.sourceBindingId,
+    workflowSourceId: source.workflowSourceId ?? null,
+    workflowRelativePath: source.workflowRelativePath ?? null,
+    sourceAlias: source.sourceAlias ?? null,
+    sourceBundleDigest: source.sourceBundleDigest ?? null,
+    sourceSnapshotId: source.sourceSnapshotId ?? null,
+  };
+}
+
 function fromRunRecord(run: RunRecord): RunSummary {
   return {
     archivedAt: run.archivedAt ?? null,
@@ -44,6 +64,7 @@ function fromRunRecord(run: RunRecord): RunSummary {
     projectId: run.project.id,
     projectName: run.project.name,
     workflowId: run.workflowId,
+    ...sourceFields(run),
     workflowName: workflowName(run.snapshot),
     runNumber: run.runNumber,
     kind: run.kind,
@@ -65,6 +86,7 @@ function fromStoreSummary(run: StoreRunSummary): RunSummary {
     projectId: run.projectId,
     projectName: run.projectName,
     workflowId: run.workflowId,
+    ...sourceFields(run),
     workflowName: run.workflowName ?? null,
     runNumber: run.runNumber,
     kind: run.kind,
@@ -206,13 +228,15 @@ export function createStoreQueryPort(store: Store): BrowserQueryPort {
   };
 
   return {
+    workflowSources: store.workflowSources,
+    workflowBundles: store.workflowBundles,
     removeProject: (projectId) => cleanupCommand(() => store.projects.remove(projectId)),
     setRunArchived: (runId, archived) =>
       cleanupCommand(() => store.runs.setArchived(runId as RunId, archived)),
-    archiveWorkflowRuns: (projectId, workflowId) =>
-      store.runs.archiveWorkflow(projectId, workflowId),
-    projectRunSummaries: (projectId) => ({
-      items: store.runs.workflowSummaries(projectId).map(fromStoreSummary),
+    archiveWorkflowRuns: (projectId, workflowId, sourceBindingId) =>
+      store.runs.archiveWorkflow(projectId, workflowId, sourceBindingId),
+    projectRunSummaries: (projectId, options) => ({
+      items: store.runs.workflowSummaries(projectId, options).map(fromStoreSummary),
       nextCursor: null,
     }),
     listProjects(): ProjectView[] {
@@ -256,6 +280,7 @@ export function createStoreQueryPort(store: Store): BrowserQueryPort {
         ...(input.archived === undefined ? {} : { archived: input.archived }),
         ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
         ...(input.workflowId === undefined ? {} : { workflowId: input.workflowId }),
+        ...(input.sourceBindingId === undefined ? {} : { sourceBindingId: input.sourceBindingId }),
         ...(input.status === undefined ? {} : { status: input.status }),
         ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
         limit: input.limit,

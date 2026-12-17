@@ -23,6 +23,9 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 13, file: "0013_webhook_fingerprint_index.sql" },
   { version: 14, file: "0014_poll_triggers.sql" },
   { version: 15, file: "0015_poll_probe_kind.sql" },
+  { version: 16, file: "0016_workflow_sources.sql" },
+  { version: 17, file: "0017_workflow_source_bundles.sql" },
+  { version: 18, file: "0018_trigger_source_identity.sql" },
 ];
 
 /**
@@ -31,7 +34,10 @@ export const MIGRATIONS: readonly Migration[] = [
  * with foreign keys off (a no-op inside a transaction, hence outside it) and
  * is verified with foreign_key_check afterwards.
  */
-const FK_OFF_MIGRATIONS: ReadonlySet<string> = new Set(["0015_poll_probe_kind.sql"]);
+const FK_OFF_MIGRATIONS: ReadonlySet<string> = new Set([
+  "0015_poll_probe_kind.sql",
+  "0018_trigger_source_identity.sql",
+]);
 
 function migrationsDir(): string {
   return fileURLToPath(new URL("../migrations/", import.meta.url));

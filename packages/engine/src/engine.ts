@@ -248,6 +248,47 @@ class LinearEngine implements Engine {
         );
       }
       this.#assertAdapters(plan);
+      // External-source launches must carry a complete frozen provenance; a
+      // binding selector alone never fabricates a revision from live files.
+      const provenance = input.sourceProvenance;
+      if (provenance !== undefined) {
+        if (
+          provenance.sourceBindingId.length === 0 ||
+          provenance.bundleDigest.length === 0 ||
+          provenance.executionRevision.length === 0
+        ) {
+          throw new DevChestraError(
+            "E_VALIDATION",
+            "External workflow launches require sourceBindingId, bundleDigest and executionRevision",
+          );
+        }
+        if (provenance.workflowId !== input.workflowId) {
+          throw new DevChestraError(
+            "E_VALIDATION",
+            "sourceProvenance.workflowId must equal the launched workflowId",
+          );
+        }
+        if (
+          input.sourceBindingId !== undefined &&
+          input.sourceBindingId !== provenance.sourceBindingId
+        ) {
+          throw new DevChestraError(
+            "E_VALIDATION",
+            "sourceBindingId must match sourceProvenance.sourceBindingId",
+          );
+        }
+        if (this.#ctx.deps.workflowAssets === undefined) {
+          throw new DevChestraError(
+            "E_WORKFLOW_INVALID",
+            "External workflow launches require a configured workflow asset port",
+          );
+        }
+      } else if (input.sourceBindingId !== undefined) {
+        throw new DevChestraError(
+          "E_VALIDATION",
+          "sourceBindingId requires sourceProvenance with a frozen bundle digest and execution revision",
+        );
+      }
       // Freeze the transitive child workflow bundle BEFORE any side effect.
       // The scan is recursive: workflow refs inside loop/foreach bodies count.
       const { freezeWorkflowBundle } = await import("./freeze.js");
@@ -276,6 +317,13 @@ class LinearEngine implements Engine {
           ...(input.workflowDependencies === undefined
             ? {}
             : { dependencies: input.workflowDependencies }),
+          ...(provenance === undefined
+            ? {}
+            : {
+                sourceBindingId: provenance.sourceBindingId,
+                sourceAlias: provenance.sourceAlias ?? null,
+                bundleDigest: provenance.bundleDigest,
+              }),
           ...(this.#ctx.deps.workflowResolver === undefined
             ? {}
             : { resolver: this.#ctx.deps.workflowResolver }),
@@ -292,6 +340,23 @@ class LinearEngine implements Engine {
         throw new DevChestraError("E_VALIDATION", "workspace selection is invalid");
       }
       const workflowHash = await hashJson(input.snapshot);
+      // External launches mix source identity into the idempotency fingerprint
+      // so reusing a key against a different bundle/revision conflicts while
+      // an exact replay returns the original run. Legacy fingerprints are
+      // left byte-for-byte unchanged.
+      const effectiveIdempotency =
+        input.idempotency === undefined || provenance === undefined
+          ? input.idempotency
+          : {
+              ...input.idempotency,
+              fingerprint: await hashJson({
+                fingerprint: input.idempotency.fingerprint,
+                sourceBindingId: provenance.sourceBindingId,
+                bundleDigest: provenance.bundleDigest,
+                executionRevision: provenance.executionRevision,
+                workflowId: input.workflowId,
+              }),
+            };
       const createInput: CreateRunInput = {
         projectId: input.projectId,
         workflowId: input.workflowId,
@@ -302,7 +367,19 @@ class LinearEngine implements Engine {
         ...(input.budgets === undefined ? {} : { budgets: input.budgets }),
         ...(input.kind === undefined ? {} : { kind: input.kind }),
         workspace: { selection, projectRoot: project.path },
-        ...(input.idempotency === undefined ? {} : { idempotency: input.idempotency }),
+        ...(effectiveIdempotency === undefined ? {} : { idempotency: effectiveIdempotency }),
+        ...(provenance === undefined
+          ? {}
+          : {
+              source: {
+                sourceBindingId: provenance.sourceBindingId,
+                workflowSourceId: provenance.workflowSourceId ?? null,
+                workflowRelativePath: provenance.workflowRelativePath ?? null,
+                sourceAlias: provenance.sourceAlias ?? null,
+                bundleDigest: provenance.bundleDigest,
+                snapshotId: provenance.executionRevision,
+              },
+            }),
       };
       const created = this.#ctx.store.tx(() => {
         // A provider may have been turned off while the async freeze and hash steps above
@@ -457,6 +534,10 @@ class LinearEngine implements Engine {
         params: {},
         kind: "poll_probe",
         workspace: input.workspace === "worktree" ? { mode: "new-worktree" } : { mode: "project" },
+        ...(input.sourceBindingId === undefined ? {} : { sourceBindingId: input.sourceBindingId }),
+        ...(input.sourceProvenance === undefined
+          ? {}
+          : { sourceProvenance: input.sourceProvenance }),
       });
       if (!launched.ok) return err(launched.error);
       const runId = launched.value.runId;
@@ -1011,15 +1092,13 @@ class LinearEngine implements Engine {
 
   async #driveInner(runId: string, active: ActiveRunState, resume: boolean): Promise<RunOutcome> {
     const initial = this.#ctx.run(runId);
-    if (initial.workspace !== null) {
-      try {
-        await this.#ctx.prepareRun(initial, resume, active.abort.signal);
-      } catch (error) {
-        const devchestra = toDevChestraError(error, "E_WORKSPACE");
-        this.#ctx.appendError(runId, "", devchestra);
-        this.#ctx.failRun(runId, devchestra);
-        return this.#ctx.outcome(runId);
-      }
+    try {
+      await this.#ctx.prepareRun(initial, resume, active.abort.signal);
+    } catch (error) {
+      const devchestra = toDevChestraError(error, "E_WORKSPACE");
+      this.#ctx.appendError(runId, "", devchestra);
+      this.#ctx.failRun(runId, devchestra);
+      return this.#ctx.outcome(runId);
     }
     const analyzed = analyzeWorkflowPlan(initial.snapshot);
     if (!analyzed.ok) {
@@ -1193,6 +1272,7 @@ class LinearEngine implements Engine {
     active: ActiveRunState,
     routing: RoutingView,
   ): Promise<void> {
+    await this.#ctx.verifyAssets(run);
     if (node.type === "loop") {
       await executeLoop(this.#ctx, run, plan, node, active, (body, child, routing) =>
         this.#execute(this.#ctx.run(run.id), body, child, active, routing),

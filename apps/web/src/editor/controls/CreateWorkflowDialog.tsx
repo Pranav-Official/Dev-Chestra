@@ -1,4 +1,5 @@
 import type { WorkflowTemplate } from "@devchestra/api";
+import { workflowGroupKey } from "@devchestra/core";
 import {
   MODEL_TIER_LABELS,
   parseWorkflowDraft,
@@ -19,6 +20,11 @@ import {
 import { type ChangeEvent, useEffect, useId, useMemo, useRef, useState } from "react";
 import { api, classifyError } from "../../api/client.js";
 import { queryKeys, useWorkflowGroups } from "../../api/hooks.js";
+import {
+  bindingLabel,
+  isExternalSource,
+  useProjectWorkflowSources,
+} from "../../api/workflowSources.js";
 import { type WorkflowDocument, workflowApi } from "../api/workflowApi.js";
 import { slugifyWorkflowId } from "../utils/exportWorkflow.js";
 import {
@@ -161,18 +167,24 @@ export function CreateWorkflowDialog({
   open,
   projectId,
   initialMode = "gallery",
+  initialSourceBindingId,
   onClose,
   onCreated,
 }: {
   open: boolean;
   projectId: string;
   initialMode?: CreateWorkflowDialogMode;
+  /** Preselected destination source from a workflow source filter. */
+  initialSourceBindingId?: string | undefined;
   onClose: () => void;
   onCreated: (document: WorkflowDocument) => void;
 }) {
   const groups = useWorkflowGroups(projectId, open);
+  const sources = useProjectWorkflowSources(projectId, open);
   const client = useQueryClient();
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const destinationTouched = useRef(false);
+  const [destinationBindingId, setDestinationBindingId] = useState(initialSourceBindingId ?? "");
 
   const [mode, setMode] = useState<CreateWorkflowDialogMode>(initialMode);
   const [category, setCategory] = useState<"All" | BlueprintCategory>("All");
@@ -199,7 +211,32 @@ export function CreateWorkflowDialog({
     setImportFileName(null);
     setError(null);
     setPending(false);
-  }, [open, initialMode]);
+    destinationTouched.current = false;
+    setDestinationBindingId(initialSourceBindingId ?? "");
+  }, [open, initialMode, initialSourceBindingId]);
+
+  const destinations = (sources.data?.items ?? []).filter(
+    (binding) => binding.enabled && (binding.kind === "builtin" || binding.editMode === "editable"),
+  );
+
+  useEffect(() => {
+    if (!open || sources.data === undefined || destinationTouched.current) return;
+    const requested =
+      initialSourceBindingId === undefined
+        ? undefined
+        : destinations.find(
+            (binding) =>
+              (binding.kind === "builtin" ? "" : binding.bindingId) === initialSourceBindingId,
+          );
+    const chosen =
+      requested ??
+      destinations.find((binding) => binding.isDefault) ??
+      destinations.find((binding) => binding.kind === "builtin") ??
+      destinations[0];
+    if (chosen !== undefined) {
+      setDestinationBindingId(chosen.kind === "builtin" ? "" : chosen.bindingId);
+    }
+  }, [open, sources.data, initialSourceBindingId, destinations]);
 
   const parsedImport = useMemo(() => inspectImportedJson(importText), [importText]);
 
@@ -259,6 +296,12 @@ export function CreateWorkflowDialog({
     setError(null);
     try {
       const trimmedName = name.trim();
+      const destination = destinationBindingId === "" ? undefined : destinationBindingId;
+      const selectedDestination = destinations.find(
+        (binding) => (binding.kind === "builtin" ? "" : binding.bindingId) === destinationBindingId,
+      );
+      const explicitDestination =
+        selectedDestination?.kind === "local-checkout" ? destination : undefined;
       let document: WorkflowDocument;
       if (mode === "import" && parsedImport.status === "parsed" && parsedImport.workflow) {
         const finalId = id !== "" ? id : slugifyWorkflowId(trimmedName);
@@ -267,26 +310,40 @@ export function CreateWorkflowDialog({
           id: finalId,
           name: trimmedName,
         };
-        document = await workflowApi.create(projectId, {
-          name: trimmedName,
-          id: finalId,
-          workflow,
-        });
+        const input = { name: trimmedName, id: finalId, workflow };
+        document =
+          explicitDestination === undefined
+            ? await workflowApi.create(projectId, input)
+            : await workflowApi.create(projectId, input, {
+                sourceBindingId: explicitDestination,
+              });
       } else {
-        document = await workflowApi.create(projectId, {
+        const input = {
           name: trimmedName,
           ...(id === "" ? {} : { id }),
           template,
-        });
+        };
+        document =
+          explicitDestination === undefined
+            ? await workflowApi.create(projectId, input)
+            : await workflowApi.create(projectId, input, {
+                sourceBindingId: explicitDestination,
+              });
       }
 
       if (groupId && groups.data) {
         try {
+          const membershipKey = workflowGroupKey({
+            sourceBindingId: isExternalSource(document)
+              ? (document.sourceBindingId ?? explicitDestination ?? null)
+              : null,
+            workflowId: document.workflow.id,
+          });
           const updated = await api.saveWorkflowGroups(
             projectId,
             {
               ...groups.data.document,
-              memberships: { ...groups.data.document.memberships, [document.workflow.id]: groupId },
+              memberships: { ...groups.data.document.memberships, [membershipKey]: groupId },
             },
             groups.data.etag,
           );
@@ -565,6 +622,37 @@ export function CreateWorkflowDialog({
             ) : null}
           </label>
         </div>
+
+        {destinations.length > 0 ? (
+          <label className="editor-field">
+            <span className="editor-field-label">Save to source</span>
+            <select
+              className="input"
+              value={destinationBindingId}
+              aria-label="Workflow source destination"
+              disabled={pending || created !== null}
+              onChange={(event) => {
+                destinationTouched.current = true;
+                setDestinationBindingId(event.target.value);
+              }}
+            >
+              {destinations.map((binding) => (
+                <option
+                  key={binding.bindingId}
+                  value={binding.kind === "builtin" ? "" : binding.bindingId}
+                >
+                  {binding.kind === "builtin"
+                    ? "Project (built-in source)"
+                    : `${bindingLabel(binding)} · ${binding.editMode}`}
+                </option>
+              ))}
+            </select>
+            <span className="editor-field-hint">
+              New workflows are written to this source checkout. Setting a default in Settings only
+              changes this preselection.
+            </span>
+          </label>
+        ) : null}
 
         {groups.data && groups.data.document.groups.length > 0 ? (
           <label className="editor-field">

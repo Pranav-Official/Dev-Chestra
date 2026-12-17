@@ -20,6 +20,7 @@ import {
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useAllRuns, useBootstrap, useProjectWorkflows } from "../api/hooks.js";
+import { isExternalSource, sourceLabelFor } from "../api/workflowSources.js";
 import { resolveTheme, useUiStore } from "../state/uiStore.js";
 import {
   type CommandGroup,
@@ -220,7 +221,7 @@ export function CommandPalette() {
       id: "nav:settings",
       group: "Navigation",
       label: "Global Settings",
-      description: "Providers, model tiers, execution, and usage",
+      description: "Providers, model tiers, execution, workflow sources and usage",
       keywords: ["settings", "providers", "models", "preferences"],
       icon: "settings",
       run: () => navigate("/settings/providers"),
@@ -229,14 +230,24 @@ export function CommandPalette() {
     // Active project workflows
     for (const wf of workflowsQuery.data?.items ?? []) {
       if (activeProject === null) continue;
+      const external = isExternalSource(wf);
+      const sourceBindingId = external ? (wf.sourceBindingId ?? null) : null;
+      const sourceLabel = external ? sourceLabelFor(wf) : "Project";
+      const path =
+        sourceBindingId === null
+          ? `/p/${activeProject.id}/w/${wf.id}`
+          : `/p/${activeProject.id}/w/${wf.id}?sourceBindingId=${encodeURIComponent(sourceBindingId)}`;
       list.push({
-        id: `nav:workflow:${activeProject.id}:${wf.id}`,
+        id:
+          sourceBindingId === null
+            ? `nav:workflow:${activeProject.id}:${wf.id}`
+            : `nav:workflow:${activeProject.id}:${sourceBindingId}:${wf.id}`,
         group: "Navigation",
-        label: wf.name,
-        description: `Workflow · ${activeProject.name} · ${wf.id}`,
-        keywords: ["workflow", "open", "edit", wf.id, activeProject.name],
+        label: sourceBindingId === null ? wf.name : `${sourceLabel}:${wf.name}`,
+        description: `Workflow · ${activeProject.name} · ${sourceLabel} · ${wf.id}`,
+        keywords: ["workflow", "open", "edit", wf.id, activeProject.name, sourceLabel],
         icon: "workflow",
-        run: () => navigate(`/p/${activeProject.id}/w/${wf.id}`),
+        run: () => navigate(path),
       });
     }
 

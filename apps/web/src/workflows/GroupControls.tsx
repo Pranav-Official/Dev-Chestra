@@ -1,7 +1,7 @@
 import type { WorkflowGroupsDocument, WorkflowGroupsResponse } from "@devchestra/api";
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
 import { FolderPlus, MoreHorizontal } from "lucide-react";
+import { useState } from "react";
 import { api, classifyError } from "../api/client.js";
 import { queryKeys } from "../api/hooks.js";
 import { Dialog } from "../editor/controls/Dialog.js";
@@ -64,9 +64,31 @@ export function GroupControls({
   return (
     <>
       {groupId === undefined ? (
-        <button className="workflow-new-group" type="button" onClick={() => open("new")}><FolderPlus size={15} aria-hidden="true" /> New group</button>
+        <button className="workflow-new-group" type="button" onClick={() => open("new")}>
+          <FolderPlus size={15} aria-hidden="true" /> New group
+        </button>
       ) : (
-        <details className="workflow-group-menu"><summary aria-label={`Manage ${groups.document.groups.find((g) => g.id === groupId)?.name ?? "group"}`}><MoreHorizontal size={18} aria-hidden="true" /></summary><div className="workflow-menu-popover"><button type="button" onClick={() => open(groupId)}>Rename group</button><button type="button" onClick={() => { setDeleting(groupId); setError(null); }}>Delete group</button></div></details>
+        <details className="workflow-group-menu">
+          <summary
+            aria-label={`Manage ${groups.document.groups.find((g) => g.id === groupId)?.name ?? "group"}`}
+          >
+            <MoreHorizontal size={18} aria-hidden="true" />
+          </summary>
+          <div className="workflow-menu-popover">
+            <button type="button" onClick={() => open(groupId)}>
+              Rename group
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setDeleting(groupId);
+                setError(null);
+              }}
+            >
+              Delete group
+            </button>
+          </div>
+        </details>
       )}
       <Dialog
         open={editing !== null}
@@ -137,19 +159,25 @@ export function GroupControls({
 export function GroupSelect({
   projectId,
   workflowId,
+  workflowKey,
+  groupLabel,
   groups,
 }: {
   projectId: string;
   workflowId: string;
+  /** Membership key: bare workflow id for built-in, `<bindingId>:<id>` for external. */
+  workflowKey?: string;
+  groupLabel?: string;
   groups: WorkflowGroupsResponse;
 }) {
   const client = useQueryClient();
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  const membershipKey = workflowKey ?? workflowId;
   const move = async (id: string) => {
     const memberships = { ...groups.document.memberships };
-    if (id) memberships[workflowId] = id;
-    else delete memberships[workflowId];
+    if (id) memberships[membershipKey] = id;
+    else delete memberships[membershipKey];
     setPending(true);
     setError(null);
     try {
@@ -166,20 +194,23 @@ export function GroupSelect({
   };
   return (
     <>
-      <label className="workflow-move"><span>Move to</span><select
-        className="workflow-move-select"
-        aria-label={`Group for ${workflowId}`}
-        value={groups.document.memberships[workflowId] ?? ""}
-        disabled={pending}
-        onChange={(e) => void move(e.target.value)}
-      >
-        <option value="">Ungrouped</option>
-        {groups.document.groups.map((g) => (
-          <option key={g.id} value={g.id}>
-            {g.name}
-          </option>
-        ))}
-      </select></label>
+      <label className="workflow-move">
+        <span>Move to</span>
+        <select
+          className="workflow-move-select"
+          aria-label={`Group for ${groupLabel ?? workflowId}`}
+          value={groups.document.memberships[membershipKey] ?? ""}
+          disabled={pending}
+          onChange={(e) => void move(e.target.value)}
+        >
+          <option value="">Ungrouped</option>
+          {groups.document.groups.map((g) => (
+            <option key={g.id} value={g.id}>
+              {g.name}
+            </option>
+          ))}
+        </select>
+      </label>
       {error && <span role="alert">{error}</span>}
     </>
   );

@@ -193,6 +193,13 @@ export interface RunSummary {
   projectId: string;
   projectName: string;
   workflowId: string;
+  /** External-source provenance snapshot; null/absent on legacy built-in runs. */
+  sourceBindingId?: string | null;
+  workflowSourceId?: string | null;
+  workflowRelativePath?: string | null;
+  sourceAlias?: string | null;
+  sourceBundleDigest?: string | null;
+  sourceSnapshotId?: string | null;
   /** Normalized workflow name; null if it cannot be read from the snapshot. */
   workflowName: string | null;
   runNumber: number;
@@ -213,6 +220,12 @@ export const runSummarySchema = strict({
   projectId: z.string().min(1),
   projectName: z.string(),
   workflowId: z.string().min(1),
+  sourceBindingId: z.string().min(1).max(128).nullable().optional(),
+  workflowSourceId: z.string().min(1).max(128).nullable().optional(),
+  workflowRelativePath: z.string().min(1).max(1024).nullable().optional(),
+  sourceAlias: z.string().min(1).max(128).nullable().optional(),
+  sourceBundleDigest: z.string().min(1).max(512).nullable().optional(),
+  sourceSnapshotId: z.string().min(1).max(512).nullable().optional(),
   workflowName: z.string().nullable(),
   runNumber: z.number().int().positive(),
   kind: runKindSchema,
@@ -240,6 +253,8 @@ export const runListQuerySchema = strict({
   archived: z.enum(["true", "false"]).optional(),
   project: projectIdSchema.optional(),
   workflow: z.string().min(1).max(64).optional(),
+  /** Restrict history to one source binding ("builtin" = built-in source). */
+  sourceBindingId: z.string().min(1).max(128).optional(),
   status: runStatusSchema.optional(),
   cursor: cursorQuerySchema,
   limit: limitQuerySchema,

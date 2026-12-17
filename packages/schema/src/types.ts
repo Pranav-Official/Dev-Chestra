@@ -599,6 +599,12 @@ export interface ValidationContext {
   providers?: string[];
   projectKind?: "git" | "folder";
   disabledClis?: string[];
+  /**
+   * External manifest workflow sources resolve `promptFile` relative to the
+   * source root (e.g. `prompts/reviewer.md`). Built-in/project workflows keep
+   * the legacy `<id>.prompts/<name>.md` rule.
+   */
+  allowSourcePromptPaths?: boolean;
 }
 
 export interface ValidationReport {
@@ -611,6 +617,8 @@ export interface ValidationReport {
 export interface NormalizeOptions {
   /** Contents of `<workflowId>.prompts/<name>.md`, keyed by the promptFile value. */
   prompts?: Readonly<Record<string, string>>;
+  /** Manifest-based external sources resolve promptFile relative to the source root. */
+  allowSourcePromptPaths?: boolean;
 }
 
 export interface ParamValidation {

@@ -15,8 +15,13 @@ export const armedPollTriggerItemSchema = strict({
   kind: z.literal("polling"),
   projectId: z.string(),
   projectName: z.string(),
+  /** External source binding; null/absent = built-in source. */
+  sourceBindingId: z.string().nullable().optional(),
   workflowId: z.string(),
   workflowName: z.string(),
+  armedRevision: z.string().nullable().optional(),
+  bundleDigest: z.string().nullable().optional(),
+  executionRevision: z.string().nullable().optional(),
   /** Whether the armed start-node poller uses a shell command or an agent probe. */
   probeType: pollProbeTypeSchema.nullable(),
   state: pollTriggerStateSchema,
@@ -36,8 +41,13 @@ export const armedWebhookTriggerItemSchema = strict({
   kind: z.literal("webhook"),
   projectId: z.string(),
   projectName: z.string(),
+  /** External source binding; null/absent = built-in source. */
+  sourceBindingId: z.string().nullable().optional(),
   workflowId: z.string(),
   workflowName: z.string(),
+  armedRevision: z.string().nullable().optional(),
+  bundleDigest: z.string().nullable().optional(),
+  executionRevision: z.string().nullable().optional(),
   hookId: z.string(),
   url: z.string().nullable(),
   state: webhookTriggerStateSchema,

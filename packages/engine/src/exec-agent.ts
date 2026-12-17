@@ -177,7 +177,21 @@ async function runAttempts(
     ...(usesShellPolicy ? { execRef: adapter.toolRef("exec") } : {}),
   });
   const inputContext = renderAgentInputContext(scope);
-  const basePrompt = composeAgentPrompt(rendered.text, contract, inputContext);
+  const workflowDirs = ctx.workflowDirs(run);
+  const workflowNote =
+    workflowDirs === null
+      ? ""
+      : [
+          "This run executes a frozen external workflow bundle.",
+          `- Your working directory is the selected product workspace (DEVCHESTRA_WORKSPACE_DIR).`,
+          `- Frozen workflow assets (scripts, prompts, resources) are read-only at DEVCHESTRA_WORKFLOW_DIR (${workflowDirs.workflowDir}); never edit them.`,
+          `- Write scratch/output files outside the bundle; use DEVCHESTRA_RUN_DATA_DIR (${workflowDirs.runDataDir}) or the product workspace.`,
+        ].join("\n");
+  const basePrompt = composeAgentPrompt(
+    workflowNote === "" ? rendered.text : `${rendered.text}\n\n${workflowNote}`,
+    contract,
+    inputContext,
+  );
   const prepared: AttemptPrepared = {
     adapter,
     basePrompt,
@@ -185,7 +199,7 @@ async function runAttempts(
     inputContext,
     scope,
     schemaHash: await hashJson(node.raw.output),
-    baseEnv: ctx.baseEnv(adapter.id),
+    baseEnv: ctx.baseEnv(adapter.id, ctx.runtimeEnv(run, initialWorkspace.dir)),
   };
   const loop: AttemptLoop = {
     workspace: initialWorkspace,

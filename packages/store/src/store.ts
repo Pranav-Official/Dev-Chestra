@@ -66,9 +66,11 @@ import {
   dedupeRunFor,
   deletePoller,
   disarmPoller,
+  disarmPollersForBinding,
   disarmProjectPollers,
   getPoller,
   getPollerRuntime,
+  listArmedPollerBundleRefs,
   listArmedPollers,
   listDuePollers,
   type PollDedupeClaim,
@@ -144,6 +146,7 @@ import type {
   ActiveProcess,
   ApprovalRecord,
   ApprovalWake,
+  AttachWorkflowSourceInput,
   BeginInvocationInput,
   CompleteAcceptedAfterRecoveryInput,
   CompleteExecutionInput,
@@ -168,6 +171,7 @@ import type {
   OutputRecord,
   ProcessRecord,
   ProjectRecord,
+  ProjectWorkflowSourceBindingRecord,
   Receipt,
   RecordDecisionInput,
   RecordDeterministicOutputInput,
@@ -178,7 +182,9 @@ import type {
   RecordSpawnedInput,
   RecordWorkspaceFinalizedInput,
   RecoveryReport,
+  RegisterWorkflowSourceInput,
   RelinkProjectInput,
+  RelinkWorkflowSourceInput,
   RequestApprovalInput,
   RequestApprovalResult,
   ResolveApprovalInput,
@@ -193,8 +199,10 @@ import type {
   StartLoopResult,
   SubmitInput,
   SubmitOutcome,
+  UpdateWorkflowSourceBindingInput,
   UsageFilter,
   UsageSummary,
+  WorkflowSourceRecord,
 } from "./types.js";
 import { getUsageSummary } from "./usage.js";
 import { fail } from "./util.js";
@@ -209,9 +217,11 @@ import {
   deleteTrigger,
   disarmProjectTriggers,
   disarmTrigger,
+  disarmTriggersForBinding,
   getTrigger,
   getTriggerAuth,
   getTriggerRuntime,
+  listArmedBundleRefs,
   listArmedTriggers,
   listTriggerSecrets,
   peekDelivery,
@@ -227,11 +237,38 @@ import {
   type WebhookDuplicate,
 } from "./webhooks.js";
 import {
+  deleteWorkflowBundle,
+  getWorkflowBundle,
+  listWorkflowBundles,
+  putWorkflowBundle,
+  referencedBundleDigests,
+  releaseWorkflowBundle,
+  retainWorkflowBundle,
+  type WorkflowBundleRecord,
+} from "./workflow-bundles.js";
+import {
   recordForeachItemDecided,
   recordForeachStarted,
   recordWorkflowCompleted,
   recordWorkflowLinked,
 } from "./workflow-events.js";
+import {
+  attachWorkflowSource,
+  detachWorkflowSourceBinding,
+  ensureBuiltInBinding,
+  findWorkflowSourceByCanonicalRoot,
+  getActiveWorkflowSourceBinding,
+  getWorkflowSource,
+  getWorkflowSourceBinding,
+  getWorkflowSourceBindingByAlias,
+  listWorkflowSourceBindingsForProject,
+  listWorkflowSourceBindingsForSource,
+  listWorkflowSources,
+  registerWorkflowSource,
+  relinkWorkflowSource,
+  removeWorkflowSource,
+  updateWorkflowSourceBinding,
+} from "./workflow-sources.js";
 
 export interface ProjectsApi {
   ensure(input: EnsureProjectInput): void;
@@ -263,7 +300,15 @@ export interface WebhookSettingsApi {
  * are part of a tick, so a disarm and a tick cannot interleave.
  */
 export interface PollTriggersApi {
-  trigger(projectId: string, workflowId: string): PollTriggerRecord | null;
+  trigger(
+    projectId: string,
+    workflowId: string,
+    sourceBindingId?: string | null,
+  ): PollTriggerRecord | null;
+  /** Disarms every poller of one binding (detach); rows and claims stay. */
+  disarmForBinding(projectId: string, sourceBindingId?: string | null): void;
+  /** Frozen bundle refs of armed pollers, for bundle retention/GC. */
+  listArmedBundleRefs(): Array<{ bundleDigest: string | null; executionRevision: string | null }>;
   /** Includes the armed bundle. Never serialize the result. */
   runtimeFor(pollerId: string): PollTriggerRuntime | null;
   create(input: CreatePollerInput): void;
@@ -290,7 +335,15 @@ export interface PollTriggersApi {
  * are part of a delivery, so a disarm and a delivery claim cannot interleave.
  */
 export interface WebhooksApi {
-  trigger(projectId: string, workflowId: string): TriggerRecord | null;
+  trigger(
+    projectId: string,
+    workflowId: string,
+    sourceBindingId?: string | null,
+  ): TriggerRecord | null;
+  /** Disarms every trigger of one binding (detach); rows and claims stay. */
+  disarmForBinding(projectId: string, sourceBindingId?: string | null): void;
+  /** Frozen bundle refs of armed triggers, for bundle retention/GC. */
+  listArmedBundleRefs(): Array<{ bundleDigest: string | null; executionRevision: string | null }>;
   /** Includes credentials and the armed bundle. Never serialize the result. */
   runtimeFor(hookId: string): TriggerRuntime | null;
   /** Credentials and armed state only, for authenticating a delivery before its bundle loads. */
@@ -314,21 +367,53 @@ export interface WebhooksApi {
   listArmed(): TriggerRuntime[];
 }
 
+export interface WorkflowSourcesApi {
+  register(input: RegisterWorkflowSourceInput): WorkflowSourceRecord;
+  get(sourceId: string): WorkflowSourceRecord | null;
+  list(): WorkflowSourceRecord[];
+  findByCanonicalRoot(canonicalRoot: string): WorkflowSourceRecord | null;
+  relink(input: RelinkWorkflowSourceInput): WorkflowSourceRecord;
+  remove(sourceId: string): void;
+  attach(input: AttachWorkflowSourceInput): ProjectWorkflowSourceBindingRecord;
+  getBinding(bindingId: string): ProjectWorkflowSourceBindingRecord | null;
+  getActiveBinding(projectId: string, bindingId: string): ProjectWorkflowSourceBindingRecord | null;
+  getBindingByAlias(projectId: string, alias: string): ProjectWorkflowSourceBindingRecord | null;
+  listBindingsForProject(
+    projectId: string,
+    options?: { includeDetached?: boolean },
+  ): ProjectWorkflowSourceBindingRecord[];
+  listBindingsForSource(
+    sourceId: string,
+    options?: { includeDetached?: boolean },
+  ): ProjectWorkflowSourceBindingRecord[];
+  ensureBuiltInBinding(projectId: string): ProjectWorkflowSourceBindingRecord;
+  updateBinding(input: UpdateWorkflowSourceBindingInput): ProjectWorkflowSourceBindingRecord;
+  detach(projectId: string, bindingId: string): ProjectWorkflowSourceBindingRecord;
+}
+
 export interface RunsApi {
   create(input: CreateRunInput): CreateRunResult;
   /** Top-level launch: records `run.created` only and waits for an execution slot. */
   enqueue(input: CreateRunInput): CreateRunResult;
   listQueued(): RunRecord[];
   setArchived(runId: RunId, archived: boolean): void;
-  archiveWorkflow(projectId: string, workflowId: string): void;
-  workflowSummaries(projectId: string): RunSummary[];
+  archiveWorkflow(projectId: string, workflowId: string, sourceBindingId?: string | null): void;
+  workflowSummaries(
+    projectId: string,
+    options?: { includeProbeRuns?: boolean; sourceBindingId?: string | null },
+  ): RunSummary[];
   get(runId: RunId): RunRecord | null;
   list(filters?: RunListFilters): RunListPage;
   listActive(): RunRecord[];
   /** Hard-deletes one poll_probe run; refuses any other kind. */
   deleteProbeRun(runId: RunId): void;
   /** Keeps the newest `keep` poll_probe runs of one workflow; returns removals. */
-  pruneProbeRuns(projectId: string, workflowId: string, keep: number): number;
+  pruneProbeRuns(
+    projectId: string,
+    workflowId: string,
+    keep: number,
+    sourceBindingId?: string | null,
+  ): number;
 }
 
 export interface ProcessesApi {
@@ -428,6 +513,25 @@ export interface WorkflowCallsApi {
   getBundle(runId: import("@devchestra/core").RunId): import("./run-children.js").RunBundle | null;
 }
 
+/**
+ * Frozen external-workflow bundle references (execution agent). The registry
+ * half (`workflowSources`) is composed by the registry agent; bundles keep
+ * file bytes in the server bundle service and only references here.
+ */
+export interface WorkflowBundlesApi {
+  put(input: {
+    digest: string;
+    executionRevision: string;
+    manifest: unknown;
+  }): WorkflowBundleRecord;
+  get(digest: string): WorkflowBundleRecord | null;
+  list(): WorkflowBundleRecord[];
+  retain(digest: string, ownerKind: string, ownerId: string): void;
+  release(digest: string, ownerKind: string, ownerId: string): void;
+  referencedDigests(): string[];
+  remove(digest: string): void;
+}
+
 export interface ForeachApi {
   createSource(input: {
     identity: import("@devchestra/core").ExecutionIdentity;
@@ -516,6 +620,7 @@ export class Store {
   readonly webhooks: WebhooksApi;
   readonly pollTriggers: PollTriggersApi;
   readonly runs: RunsApi;
+  readonly workflowSources: WorkflowSourcesApi;
   readonly executions: ExecutionsApi;
   readonly processes: ProcessesApi;
   readonly usage: UsageApi;
@@ -527,6 +632,7 @@ export class Store {
   readonly routing: RoutingApi;
   readonly loops: LoopsApi;
   readonly workflowCalls: WorkflowCallsApi;
+  readonly workflowBundles: WorkflowBundlesApi;
   readonly foreach: ForeachApi;
   readonly contextCaptures: ContextCapturesApi;
   readonly approvals: ApprovalsApi;
@@ -600,7 +706,11 @@ export class Store {
       set: (input) => this.tx(() => setWebhookSettings(this.#runtime, input)),
     };
     this.webhooks = {
-      trigger: (projectId, workflowId) => getTrigger(this.#runtime, projectId, workflowId),
+      trigger: (projectId, workflowId, sourceBindingId) =>
+        getTrigger(this.#runtime, projectId, workflowId, sourceBindingId),
+      disarmForBinding: (projectId, sourceBindingId) =>
+        this.tx(() => disarmTriggersForBinding(this.#runtime, projectId, sourceBindingId)),
+      listArmedBundleRefs: () => listArmedBundleRefs(this.#runtime),
       runtimeFor: (hookId) => getTriggerRuntime(this.#runtime, hookId),
       authFor: (hookId) => getTriggerAuth(this.#runtime, hookId),
       create: (input) => this.tx(() => createTrigger(this.#runtime, input)),
@@ -625,7 +735,11 @@ export class Store {
       listArmed: () => listArmedTriggers(this.#runtime),
     };
     this.pollTriggers = {
-      trigger: (projectId, workflowId) => getPoller(this.#runtime, projectId, workflowId),
+      trigger: (projectId, workflowId, sourceBindingId) =>
+        getPoller(this.#runtime, projectId, workflowId, sourceBindingId),
+      disarmForBinding: (projectId, sourceBindingId) =>
+        this.tx(() => disarmPollersForBinding(this.#runtime, projectId, sourceBindingId)),
+      listArmedBundleRefs: () => listArmedPollerBundleRefs(this.#runtime),
       runtimeFor: (pollerId) => getPollerRuntime(this.#runtime, pollerId),
       create: (input) => this.tx(() => createPoller(this.#runtime, input)),
       arm: (pollerId, input) => this.tx(() => armPoller(this.#runtime, pollerId, input)),
@@ -645,12 +759,37 @@ export class Store {
       dedupeRunFor: (pollerId, key) => dedupeRunFor(this.#runtime, pollerId, key),
       pruneExpiredDedupe: (limit) => this.tx(() => pruneExpiredDedupe(this.#runtime, limit)),
     };
+    this.workflowSources = {
+      register: (input) => this.tx(() => registerWorkflowSource(this.#runtime, input)),
+      get: (sourceId) => getWorkflowSource(this.#runtime, sourceId),
+      list: () => listWorkflowSources(this.#runtime),
+      findByCanonicalRoot: (canonicalRoot) =>
+        findWorkflowSourceByCanonicalRoot(this.#runtime, canonicalRoot),
+      relink: (input) => this.tx(() => relinkWorkflowSource(this.#runtime, input)),
+      remove: (sourceId) => this.tx(() => removeWorkflowSource(this.#runtime, sourceId)),
+      attach: (input) => this.tx(() => attachWorkflowSource(this.#runtime, input)),
+      getBinding: (bindingId) => getWorkflowSourceBinding(this.#runtime, bindingId),
+      getActiveBinding: (projectId, bindingId) =>
+        getActiveWorkflowSourceBinding(this.#runtime, projectId, bindingId),
+      getBindingByAlias: (projectId, alias) =>
+        getWorkflowSourceBindingByAlias(this.#runtime, projectId, alias),
+      listBindingsForProject: (projectId, options) =>
+        listWorkflowSourceBindingsForProject(this.#runtime, projectId, options),
+      listBindingsForSource: (sourceId, options) =>
+        listWorkflowSourceBindingsForSource(this.#runtime, sourceId, options),
+      ensureBuiltInBinding: (projectId) =>
+        this.tx(() => ensureBuiltInBinding(this.#runtime, projectId)),
+      updateBinding: (input) => this.tx(() => updateWorkflowSourceBinding(this.#runtime, input)),
+      detach: (projectId, bindingId) =>
+        this.tx(() => detachWorkflowSourceBinding(this.#runtime, projectId, bindingId)),
+    };
     this.runs = {
       setArchived: (runId, archived) =>
         this.tx(() => setRunArchived(this.#runtime, runId, archived)),
-      archiveWorkflow: (projectId, workflowId) =>
-        this.tx(() => archiveWorkflowRuns(this.#runtime, projectId, workflowId)),
-      workflowSummaries: (projectId) => workflowRunSummaries(this.#runtime, projectId),
+      archiveWorkflow: (projectId, workflowId, sourceBindingId) =>
+        this.tx(() => archiveWorkflowRuns(this.#runtime, projectId, workflowId, sourceBindingId)),
+      workflowSummaries: (projectId, options) =>
+        workflowRunSummaries(this.#runtime, projectId, options),
       create: (input) => this.tx(() => createRun(this.#runtime, input)),
       enqueue: (input) => this.tx(() => createRun(this.#runtime, input, { queued: true })),
       listQueued: () => listQueuedRuns(this.#runtime),
@@ -658,8 +797,8 @@ export class Store {
       list: (filters) => listRuns(this.#runtime, filters),
       listActive: () => listActiveRuns(this.#runtime),
       deleteProbeRun: (runId) => this.tx(() => deleteProbeRun(this.#runtime, runId)),
-      pruneProbeRuns: (projectId, workflowId, keep) =>
-        this.tx(() => pruneProbeRuns(this.#runtime, projectId, workflowId, keep)),
+      pruneProbeRuns: (projectId, workflowId, keep, sourceBindingId) =>
+        this.tx(() => pruneProbeRuns(this.#runtime, projectId, workflowId, keep, sourceBindingId)),
     };
     this.processes = {
       active: () => activeProcesses(this.#runtime),
@@ -731,6 +870,17 @@ export class Store {
       putBundle: (runId, bundle, hash) =>
         this.tx(() => putRunBundle(this.#runtime, runId, bundle, hash)),
       getBundle: (runId) => getRunBundle(this.#runtime, runId),
+    };
+    this.workflowBundles = {
+      put: (input) => this.tx(() => putWorkflowBundle(this.#runtime, input)),
+      get: (digest) => getWorkflowBundle(this.#runtime, digest),
+      list: () => listWorkflowBundles(this.#runtime),
+      retain: (digest, ownerKind, ownerId) =>
+        this.tx(() => retainWorkflowBundle(this.#runtime, digest, ownerKind, ownerId)),
+      release: (digest, ownerKind, ownerId) =>
+        this.tx(() => releaseWorkflowBundle(this.#runtime, digest, ownerKind, ownerId)),
+      referencedDigests: () => referencedBundleDigests(this.#runtime),
+      remove: (digest) => this.tx(() => deleteWorkflowBundle(this.#runtime, digest)),
     };
     this.foreach = {
       createSource: (input) => this.tx(() => createForeachSource(this.#runtime, input)),

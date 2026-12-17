@@ -176,6 +176,7 @@ describe("SettingsPage providers route", () => {
       "Providers",
       "Model tiers",
       "Execution",
+      "Workflow sources",
     ]);
     expect(links[1]).toHaveAttribute("aria-current", "page");
     expect(links[0]).not.toHaveAttribute("aria-current");

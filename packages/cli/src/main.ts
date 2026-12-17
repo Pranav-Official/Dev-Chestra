@@ -49,10 +49,26 @@ async function main(): Promise<number> {
     process.stdout.write(skillTemplate(name));
     return 0;
   }
+  // Direct offline workflow-source registry commands (local store, no server).
+  const isWorkflowSourceCommand =
+    argv[0] === "workflow-source" || (argv[0] === "project" && argv[1] === "workflow-source");
+  if (isWorkflowSourceCommand) {
+    try {
+      const { executeWorkflowSourceCommands } = await import("./workflow-source-commands.js");
+      return await executeWorkflowSourceCommands(process.argv);
+    } catch (error) {
+      const safe = safeError(error);
+      process.stderr.write(`devchestra: ${safe.code}: ${safe.message}\n`);
+      return exitCodeForError(error);
+    }
+  }
   const agentGroups = [
     "project",
     "workflow",
     "approval",
+    "trigger",
+    "webhook",
+    "poll",
     "providers",
     "settings",
     "gate",

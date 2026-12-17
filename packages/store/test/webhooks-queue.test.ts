@@ -74,12 +74,12 @@ function armInput(revision: string) {
 describe("schema migrations", () => {
   it("is registered and applied with the webhook tables and queue index", () => {
     const { store, dir } = setup();
-    expect(MIGRATIONS.at(-1)?.version).toBe(15);
+    expect(MIGRATIONS.at(-1)?.version).toBe(18);
     store.close();
     const db = new Database(join(dir, "devchestra.db"), { readonly: true });
     try {
       const version = db.pragma("user_version", { simple: true });
-      expect(version).toBe(15);
+      expect(version).toBe(18);
       const tables = db
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
         .all()

@@ -59,11 +59,11 @@ function create(store: Store, pollerId = "pol_1", workflowId = "wf"): void {
 describe("schema migration 0014 and 0015", () => {
   it("is registered and applied with the poller and dedupe tables", () => {
     const { store, dir } = setup();
-    expect(MIGRATIONS.at(-1)?.version).toBe(15);
+    expect(MIGRATIONS.at(-1)?.version).toBe(18);
     store.close();
     const db = new Database(join(dir, "devchestra.db"), { readonly: true });
     try {
-      expect(db.pragma("user_version", { simple: true })).toBe(15);
+      expect(db.pragma("user_version", { simple: true })).toBe(18);
       const tables = db
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
         .all()

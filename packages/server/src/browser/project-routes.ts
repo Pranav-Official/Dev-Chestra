@@ -4,23 +4,33 @@ import {
   registerProjectRequestSchema,
   relinkProjectRequestSchema,
 } from "@devchestra/api";
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
 import { DevChestraError, errorBody } from "../errors.js";
 import { seedLocalModelTiers } from "../settings/store.js";
 import type { ManagedWorkflowService } from "../workflows/service.js";
 import { pickStarterCli, seedStarterWorkflows } from "../workflows/starters.js";
-import type { ProviderStatusService } from "./provider-status.js";
 import type {
   BrowserProviderSettingsPort,
   BrowserQueryPort,
   BrowserWorkspacePort,
   ProjectView,
 } from "./ports.js";
+import type { ProviderStatusService } from "./provider-status.js";
 import { readJsonObject } from "./security.js";
 import { assertProjectPathAllowed, projectKind, validateProjectPathInput } from "./workflow.js";
 import { listRunWorkspaces } from "./workspaces.js";
 
 const MAX_JSON_BYTES = 2 * 1024 * 1024;
+
+/** Optional explicit source selector; omitted keeps legacy all/built-in behavior. */
+function sourceSelector(c: Context): string | undefined | Response {
+  const raw = c.req.query("sourceBindingId");
+  if (raw === undefined) return undefined;
+  if (raw.length < 1 || raw.length > 128) {
+    return Response.json(errorBody("E_VALIDATION", "sourceBindingId is invalid."), { status: 400 });
+  }
+  return raw;
+}
 const DEFAULT_PROJECT_LIMIT = 50;
 const MAX_PROJECT_LIMIT = 500;
 
@@ -89,7 +99,12 @@ export function mountProjectRoutes(app: Hono, deps: ProjectRouteDeps): void {
       return c.json(errorBody("E_NOT_FOUND", "Project not found."), 404);
     if (!deps.store.projectRunSummaries)
       throw new DevChestraError("E_NOT_SUPPORTED", "Run summaries are unavailable.");
-    const body = await deps.store.projectRunSummaries(pid);
+    const sourceBindingId = sourceSelector(c);
+    if (sourceBindingId instanceof Response) return sourceBindingId;
+    const body = await deps.store.projectRunSummaries(
+      pid,
+      sourceBindingId === undefined ? undefined : { sourceBindingId },
+    );
     deps.validate("RunListResponse", body);
     return c.json(body);
   });
@@ -99,7 +114,9 @@ export function mountProjectRoutes(app: Hono, deps: ProjectRouteDeps): void {
       return c.json(errorBody("E_NOT_FOUND", "Project not found."), 404);
     if (!deps.store.archiveWorkflowRuns)
       throw new DevChestraError("E_NOT_SUPPORTED", "Run archiving is unavailable.");
-    await deps.store.archiveWorkflowRuns(c.req.param("pid"), c.req.param("wid"));
+    const sourceBindingId = sourceSelector(c);
+    if (sourceBindingId instanceof Response) return sourceBindingId;
+    await deps.store.archiveWorkflowRuns(c.req.param("pid"), c.req.param("wid"), sourceBindingId);
     return c.json({ ok: true });
   });
 

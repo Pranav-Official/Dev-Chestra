@@ -7,12 +7,42 @@ export const WEBHOOK_DELIVERY_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 /** Expired claims removed per new claim. Bounded so one delivery never does large work. */
 const DELIVERY_PRUNE_BATCH = 50;
 
+/**
+ * Normalizes a caller-supplied source selector to the stored trigger key:
+ * omitted, null, "" and the "builtin" sentinel all mean the built-in project
+ * source (stored as SQL NULL, like every pre-0018 row). Any other value is
+ * the stable external binding id, stored verbatim.
+ */
+export function triggerBindingKey(sourceBindingId: string | null | undefined): string {
+  if (
+    sourceBindingId === null ||
+    sourceBindingId === undefined ||
+    sourceBindingId === "" ||
+    sourceBindingId === "builtin"
+  ) {
+    return "";
+  }
+  return sourceBindingId;
+}
+
+/** Stored source identity for a trigger row: null is the built-in project source. */
+export function storedBindingId(sourceBindingId: string | null | undefined): string | null {
+  const key = triggerBindingKey(sourceBindingId);
+  return key === "" ? null : key;
+}
+
 export interface TriggerRecord {
   hookId: string;
   projectId: string;
   workflowId: string;
+  /** Null for the built-in project source; the stable binding id otherwise. */
+  sourceBindingId: string | null;
   armed: boolean;
   armedRevision: string | null;
+  /** Content-addressed frozen bundle digest for armed external triggers; null for built-in. */
+  bundleDigest: string | null;
+  /** Execution revision covering definitions + assets; null for built-in/legacy arms. */
+  executionRevision: string | null;
   armedAt: number | null;
   refreshError: string | null;
   lastDeliveryAt: number | null;
@@ -26,6 +56,8 @@ export interface TriggerRuntime extends TriggerRecord {
   snapshot: unknown;
   snapshotRaw: string | null;
   bundle: Record<string, unknown>;
+  /** Frozen source provenance snapshot (binding/source/alias/digest/revision/path). */
+  provenance: Record<string, unknown> | null;
 }
 
 /** What the public ingress needs to authenticate a delivery. Loads no workflow data. */
@@ -34,6 +66,8 @@ export interface TriggerAuth {
   armed: boolean;
   armedRevision: string | null;
   signingSecret: string;
+  /** Null for the built-in project source; the stable binding id otherwise. */
+  sourceBindingId?: string | null;
 }
 
 export interface ArmTriggerInput {
@@ -41,12 +75,20 @@ export interface ArmTriggerInput {
   snapshot: unknown;
   snapshotRaw: string;
   bundle: Record<string, unknown>;
+  /** Frozen bundle digest; required by callers arming an external source. */
+  bundleDigest?: string | null;
+  /** Execution revision recorded at arm time; same rule as the digest. */
+  executionRevision?: string | null;
+  /** Frozen provenance snapshot handed to the engine at delivery time. */
+  provenance?: Record<string, unknown> | null;
 }
 
 export interface CreateTriggerInput {
   hookId: string;
   projectId: string;
   workflowId: string;
+  /** Omitted/null/"builtin" selects the built-in source (legacy behavior). */
+  sourceBindingId?: string | null;
   signingSecret: string;
 }
 
@@ -73,12 +115,16 @@ interface TriggerRow {
   id: string;
   project_id: string;
   workflow_id: string;
+  source_binding_id: string | null;
   armed: number;
   signing_secret: string;
   armed_revision: string | null;
   armed_snapshot_json: string | null;
   armed_snapshot_raw: string | null;
   armed_bundle_json: string | null;
+  armed_bundle_digest: string | null;
+  armed_execution_revision: string | null;
+  armed_provenance_json: string | null;
   armed_at: number | null;
   refresh_error: string | null;
   last_delivery_at: number | null;
@@ -86,17 +132,25 @@ interface TriggerRow {
   updated_at: number;
 }
 
-const TRIGGER_COLUMNS = `id, project_id, workflow_id, armed, signing_secret,
-  armed_revision, armed_snapshot_json, armed_snapshot_raw, armed_bundle_json, armed_at,
+const TRIGGER_COLUMNS = `id, project_id, workflow_id, source_binding_id, armed, signing_secret,
+  armed_revision, armed_snapshot_json, armed_snapshot_raw, armed_bundle_json,
+  armed_bundle_digest, armed_execution_revision, armed_provenance_json, armed_at,
   refresh_error, last_delivery_at, created_at, updated_at`;
+
+function mapBinding(row: TriggerRow): string | null {
+  return storedBindingId(row.source_binding_id);
+}
 
 function mapTrigger(row: TriggerRow): TriggerRecord {
   return {
     hookId: row.id,
     projectId: row.project_id,
     workflowId: row.workflow_id,
+    sourceBindingId: mapBinding(row),
     armed: row.armed !== 0,
     armedRevision: row.armed_revision,
+    bundleDigest: row.armed_bundle_digest,
+    executionRevision: row.armed_execution_revision,
     armedAt: row.armed_at,
     refreshError: row.refresh_error,
     lastDeliveryAt: row.last_delivery_at,
@@ -115,6 +169,10 @@ function mapRuntime(row: TriggerRow): TriggerRuntime {
       row.armed_bundle_json === null
         ? {}
         : (parseJson(row.armed_bundle_json) as Record<string, unknown>),
+    provenance:
+      row.armed_provenance_json === null
+        ? null
+        : (parseJson(row.armed_provenance_json) as Record<string, unknown>),
   };
 }
 
@@ -130,13 +188,68 @@ export function getTrigger(
   runtime: Runtime,
   projectId: string,
   workflowId: string,
+  sourceBindingId?: string | null,
 ): TriggerRecord | null {
   const row = runtime.db
     .prepare(
-      `SELECT ${TRIGGER_COLUMNS} FROM workflow_triggers WHERE project_id = ? AND workflow_id = ?`,
+      `SELECT ${TRIGGER_COLUMNS} FROM workflow_triggers
+       WHERE project_id = ? AND workflow_id = ? AND COALESCE(source_binding_id, '') = ?`,
     )
-    .get(projectId, workflowId) as TriggerRow | undefined;
+    .get(projectId, workflowId, triggerBindingKey(sourceBindingId)) as TriggerRow | undefined;
   return row === undefined ? null : mapTrigger(row);
+}
+
+/**
+ * Disarms every trigger of one binding in one project (detach). Built-in
+ * triggers are addressed with an omitted/null binding. Rows keep their armed
+ * bundle references so accepted runs can finish from frozen bytes.
+ */
+export function disarmTriggersForBinding(
+  runtime: Runtime,
+  projectId: string,
+  sourceBindingId?: string | null,
+): void {
+  const key = triggerBindingKey(sourceBindingId);
+  // Detach disarms every trigger of the binding and drops its armed-bundle
+  // retentions; accepted runs retain their own frozen bundle references.
+  runtime.db
+    .prepare(
+      `DELETE FROM workflow_bundle_retentions
+        WHERE owner_kind = 'webhook' AND owner_id IN (
+          SELECT id FROM workflow_triggers
+           WHERE project_id = ? AND COALESCE(source_binding_id, '') = ?
+        )`,
+    )
+    .run(projectId, key);
+  runtime.db
+    .prepare(
+      `UPDATE workflow_triggers SET armed = 0, updated_at = ?
+       WHERE project_id = ? AND COALESCE(source_binding_id, '') = ?`,
+    )
+    .run(now(runtime), projectId, key);
+}
+
+/**
+ * Frozen bundle references held by armed triggers, for bundle retention/GC.
+ * Disarmed triggers are excluded: their runs already carry provenance, and a
+ * re-arm retains its new digest explicitly.
+ */
+export function listArmedBundleRefs(
+  runtime: Runtime,
+): Array<{ bundleDigest: string | null; executionRevision: string | null }> {
+  const rows = runtime.db
+    .prepare(
+      `SELECT armed_bundle_digest, armed_execution_revision FROM workflow_triggers
+       WHERE armed = 1 AND armed_bundle_digest IS NOT NULL`,
+    )
+    .all() as Array<{
+    armed_bundle_digest: string | null;
+    armed_execution_revision: string | null;
+  }>;
+  return rows.map((row) => ({
+    bundleDigest: row.armed_bundle_digest,
+    executionRevision: row.armed_execution_revision,
+  }));
 }
 
 export function getTriggerRuntime(runtime: Runtime, hookId: string): TriggerRuntime | null {
@@ -147,9 +260,17 @@ export function getTriggerRuntime(runtime: Runtime, hookId: string): TriggerRunt
 /** Auth-only read: the armed flag, the armed revision and the secret, without the snapshot. */
 export function getTriggerAuth(runtime: Runtime, hookId: string): TriggerAuth | null {
   const row = runtime.db
-    .prepare("SELECT id, armed, armed_revision, signing_secret FROM workflow_triggers WHERE id = ?")
+    .prepare(
+      "SELECT id, armed, armed_revision, signing_secret, source_binding_id FROM workflow_triggers WHERE id = ?",
+    )
     .get(hookId) as
-    | { id: string; armed: number; armed_revision: string | null; signing_secret: string }
+    | {
+        id: string;
+        armed: number;
+        armed_revision: string | null;
+        signing_secret: string;
+        source_binding_id: string | null;
+      }
     | undefined;
   if (row === undefined) return null;
   return {
@@ -157,6 +278,7 @@ export function getTriggerAuth(runtime: Runtime, hookId: string): TriggerAuth | 
     armed: row.armed !== 0,
     armedRevision: row.armed_revision,
     signingSecret: row.signing_secret,
+    sourceBindingId: storedBindingId(row.source_binding_id),
   };
 }
 
@@ -165,10 +287,18 @@ export function createTrigger(runtime: Runtime, input: CreateTriggerInput): void
   runtime.db
     .prepare(
       `INSERT INTO workflow_triggers
-         (id, project_id, workflow_id, armed, signing_secret, created_at, updated_at)
-       VALUES (?, ?, ?, 0, ?, ?, ?)`,
+         (id, project_id, workflow_id, source_binding_id, armed, signing_secret, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 0, ?, ?, ?)`,
     )
-    .run(input.hookId, input.projectId, input.workflowId, input.signingSecret, at, at);
+    .run(
+      input.hookId,
+      input.projectId,
+      input.workflowId,
+      storedBindingId(input.sourceBindingId),
+      input.signingSecret,
+      at,
+      at,
+    );
 }
 
 export function armTrigger(runtime: Runtime, hookId: string, input: ArmTriggerInput): void {
@@ -177,7 +307,8 @@ export function armTrigger(runtime: Runtime, hookId: string, input: ArmTriggerIn
     .prepare(
       `UPDATE workflow_triggers
          SET armed = 1, armed_revision = ?, armed_snapshot_json = ?, armed_snapshot_raw = ?,
-             armed_bundle_json = ?, armed_at = ?, refresh_error = NULL, updated_at = ?
+             armed_bundle_json = ?, armed_bundle_digest = ?, armed_execution_revision = ?,
+             armed_provenance_json = ?, armed_at = ?, refresh_error = NULL, updated_at = ?
        WHERE id = ?`,
     )
     .run(
@@ -185,6 +316,9 @@ export function armTrigger(runtime: Runtime, hookId: string, input: ArmTriggerIn
       JSON.stringify(input.snapshot),
       input.snapshotRaw,
       JSON.stringify(input.bundle),
+      input.bundleDigest ?? null,
+      input.executionRevision ?? null,
+      input.provenance == null ? null : JSON.stringify(input.provenance),
       at,
       at,
       hookId,
@@ -206,7 +340,8 @@ export function replaceArmedRevision(
     .prepare(
       `UPDATE workflow_triggers
          SET armed_revision = ?, armed_snapshot_json = ?, armed_snapshot_raw = ?,
-             armed_bundle_json = ?, armed_at = ?, refresh_error = NULL, updated_at = ?
+             armed_bundle_json = ?, armed_bundle_digest = ?, armed_execution_revision = ?,
+             armed_provenance_json = ?, armed_at = ?, refresh_error = NULL, updated_at = ?
        WHERE id = ? AND armed = 1 AND armed_revision = ?`,
     )
     .run(
@@ -214,6 +349,9 @@ export function replaceArmedRevision(
       JSON.stringify(input.snapshot),
       input.snapshotRaw,
       JSON.stringify(input.bundle),
+      input.bundleDigest ?? null,
+      input.executionRevision ?? null,
+      input.provenance == null ? null : JSON.stringify(input.provenance),
       at,
       at,
       hookId,
@@ -226,6 +364,11 @@ export function disarmTrigger(runtime: Runtime, hookId: string): void {
   runtime.db
     .prepare("UPDATE workflow_triggers SET armed = 0, updated_at = ? WHERE id = ?")
     .run(now(runtime), hookId);
+  // An explicit disarm releases this trigger's armed-bundle retention; runs
+  // already accepted keep their own provenance digest references.
+  runtime.db
+    .prepare("DELETE FROM workflow_bundle_retentions WHERE owner_kind = 'webhook' AND owner_id = ?")
+    .run(hookId);
 }
 
 /**
@@ -234,6 +377,9 @@ export function disarmTrigger(runtime: Runtime, hookId: string): void {
  */
 export function deleteTrigger(runtime: Runtime, hookId: string): void {
   runtime.db.prepare("DELETE FROM workflow_triggers WHERE id = ?").run(hookId);
+  runtime.db
+    .prepare("DELETE FROM workflow_bundle_retentions WHERE owner_kind = 'webhook' AND owner_id = ?")
+    .run(hookId);
 }
 
 /** Relink and removal both disarm: a trigger never runs against a different directory. */

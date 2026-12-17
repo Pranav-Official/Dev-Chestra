@@ -1,0 +1,34 @@
+/* Source-aware workflow toolbar (WorkflowsPage.tsx) */
+.workflow-source-filter {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.workflow-source-filter .input {
+  width: 190px;
+  min-width: 0;
+}
+@media (max-width: 720px) {
+  .workflow-toolbar {
+    flex-wrap: wrap;
+    align-items: stretch;
+    gap: 10px 12px;
+  }
+  .workflow-toolbar > div:first-child {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+  .workflow-toolbar > .sp {
+    display: none;
+  }
+  .workflow-source-filter {
+    flex: 1 1 180px;
+  }
+  .workflow-source-filter .input {
+    width: 100%;
+  }
+  .workflow-new-group {
+    flex: 0 0 auto;
+  }
+}

@@ -216,10 +216,23 @@ export function createCliWorkflowResolver(store: {
   resolve(
     projectId: string,
     workflowId: string,
+    context?: { sourceBindingId?: string; bundleDigest?: string; alias?: string | null },
   ): Promise<{ ok: true; value: ResolvedChildRef } | { ok: false; error: DevChestraError }>;
 } {
   return {
-    async resolve(projectId: string, workflowId: string) {
+    async resolve(projectId: string, workflowId: string, context) {
+      // External children come only from the frozen staged bundle (supplied
+      // as workflowDependencies at launch); the built-in project reader must
+      // never silently substitute a same-named project workflow.
+      if (context?.sourceBindingId !== undefined) {
+        return {
+          ok: false as const,
+          error: new DevChestraError(
+            "E_NOT_FOUND",
+            `Child workflow '${workflowId}' is not part of the frozen external bundle.`,
+          ),
+        };
+      }
       const proj = store.projects.get(projectId);
       if (proj === null) {
         return {

@@ -87,6 +87,7 @@ export async function saveWorkflowGroups(
   dataDir: string,
   document: WorkflowGroupsDocument,
   expected: string,
+  options: { knownWorkflowKeys?: ReadonlySet<string> } = {},
 ): Promise<WorkflowGroupsResponse> {
   const p = paths(project, dataDir, true);
   return withProjectLock(p.root, async () => {
@@ -108,7 +109,10 @@ export async function saveWorkflowGroups(
           "Workflow groups changed on disk. Reload and retry.",
           { currentEtag: current.etag },
         );
-      const known = new Set(p.managed === null ? [] : listManagedIds(p.managed));
+      // Membership keys: bare ids are built-in workflows; prefixed keys come
+      // from attached sources (computed by the routes via the registry).
+      const known = new Set<string>(p.managed === null ? [] : listManagedIds(p.managed));
+      for (const key of options.knownWorkflowKeys ?? []) known.add(key);
       for (const [workflowId, groupId] of Object.entries(document.memberships)) {
         if (current.document.memberships[workflowId] !== groupId && !known.has(workflowId)) {
           throw new DevChestraError("E_NOT_FOUND", `Workflow '${workflowId}' was not found.`);
