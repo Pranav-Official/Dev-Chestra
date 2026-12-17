@@ -31,8 +31,15 @@ import type {
 } from "@devchestra/api";
 import type { EventType, JsonObject, RunStatus } from "@devchestra/core";
 import type { NormalizedWorkflow } from "@devchestra/schema";
-import type { AcceptedOutput, ExecutionHistory, ExecutionRow } from "@devchestra/store";
+import type {
+  AcceptedOutput,
+  ExecutionHistory,
+  ExecutionRow,
+  WorkflowSourcesApi,
+} from "@devchestra/store";
 import type { Hono } from "hono";
+import type { WorkflowBundleStorePort } from "../workflow-sources/bundles.js";
+import type { WorkflowSourceRegistryPort } from "../workflow-sources/registry.js";
 
 export type {
   AttemptView,
@@ -76,6 +83,8 @@ export interface ListRunsQuery {
   archived?: boolean;
   projectId?: string;
   workflowId?: string;
+  /** Restrict history to one source binding ("builtin" = built-in source). */
+  sourceBindingId?: string | null;
   status?: readonly RunStatus[];
   cursor?: string;
   limit: number;
@@ -130,10 +139,21 @@ export interface UsageQuery {
 }
 
 export interface BrowserQueryPort {
+  /** Workflow-source registry port (real store); absent = built-in only. */
+  workflowSources?: WorkflowSourceRegistryPort | WorkflowSourcesApi;
+  /** Content-addressed bundle reference store (server bundle service composition). */
+  workflowBundles?: WorkflowBundleStorePort;
   removeProject?(projectId: string): void | Promise<void>;
   setRunArchived?(runId: string, archived: boolean): void | Promise<void>;
-  archiveWorkflowRuns?(projectId: string, workflowId: string): void | Promise<void>;
-  projectRunSummaries?(projectId: string): RunListPage | Promise<RunListPage>;
+  archiveWorkflowRuns?(
+    projectId: string,
+    workflowId: string,
+    sourceBindingId?: string | null,
+  ): void | Promise<void>;
+  projectRunSummaries?(
+    projectId: string,
+    options?: { sourceBindingId?: string | null },
+  ): RunListPage | Promise<RunListPage>;
   listProjects(): Promise<ProjectView[]> | ProjectView[];
   getProject(projectId: string): Promise<ProjectView | null> | ProjectView | null;
   registerProject(input: RegisterProjectCommand): Promise<ProjectView> | ProjectView;
@@ -267,10 +287,29 @@ export interface BrowserQueryPort {
     | null;
 }
 
+export interface StartRunSourceProvenance {
+  sourceBindingId: string;
+  workflowId: string;
+  workflowSourceId?: string | null;
+  sourceAlias?: string | null;
+  bundleDigest: string;
+  executionRevision: string;
+  layoutVersion?: number;
+  workflowRelativePath?: string | null;
+}
+
 export interface StartRunCommand {
   projectId: string;
   workflowId: string;
   workflowFile: string;
+  /** External-source provenance from the managed run snapshot, when external. */
+  sourceBindingId?: string | null;
+  workflowSourceId?: string | null;
+  workflowRelativePath?: string | null;
+  sourceAlias?: string | null;
+  /** Frozen external-source provenance + child definitions, prepared by the route. */
+  sourceProvenance?: StartRunSourceProvenance;
+  workflowDependencies?: Readonly<Record<string, unknown>>;
   snapshot: NormalizedWorkflow;
   snapshotRaw: string;
   params: JsonObject;

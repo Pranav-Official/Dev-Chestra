@@ -90,6 +90,7 @@ export function WebhookTriggerControl({
   workflowId,
   savedRevision,
   armBlockedReason,
+  sourceBindingId,
 }: {
   projectId: string;
   workflowId: string;
@@ -97,13 +98,15 @@ export function WebhookTriggerControl({
   savedRevision: number;
   /** Why arming is blocked right now (unsaved edits, invalid form, validation errors), or null. */
   armBlockedReason: string | null;
+  /** Explicit external source binding; omitted = built-in project source. */
+  sourceBindingId?: string;
 }) {
   const queryClient = useQueryClient();
-  const trigger = useWebhookTrigger(projectId, workflowId);
-  const arm = useArmWebhookTrigger(projectId, workflowId);
-  const disarm = useDisarmWebhookTrigger(projectId, workflowId);
-  const rotate = useRotateWebhookTrigger(projectId, workflowId);
-  const refresh = useRefreshWebhookTrigger(projectId, workflowId);
+  const trigger = useWebhookTrigger(projectId, workflowId, sourceBindingId);
+  const arm = useArmWebhookTrigger(projectId, workflowId, sourceBindingId);
+  const disarm = useDisarmWebhookTrigger(projectId, workflowId, sourceBindingId);
+  const rotate = useRotateWebhookTrigger(projectId, workflowId, sourceBindingId);
+  const refresh = useRefreshWebhookTrigger(projectId, workflowId, sourceBindingId);
   const [open, setOpen] = useState(false);
   const [confirmRotate, setConfirmRotate] = useState(false);
   const [reveal, setReveal] = useState<WebhookReveal | null>(null);
@@ -113,8 +116,8 @@ export function WebhookTriggerControl({
   useEffect(() => {
     if (lastRevision.current === savedRevision) return;
     lastRevision.current = savedRevision;
-    void invalidateWebhookTrigger(queryClient, projectId, workflowId);
-  }, [savedRevision, projectId, workflowId, queryClient]);
+    void invalidateWebhookTrigger(queryClient, projectId, workflowId, sourceBindingId);
+  }, [savedRevision, projectId, workflowId, sourceBindingId, queryClient]);
 
   const status = trigger.data;
   const chip = chipFor(status, trigger.isError);

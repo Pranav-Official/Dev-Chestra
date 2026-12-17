@@ -8,7 +8,7 @@ import {
 } from "@devchestra/schema";
 import type { PollTriggerRuntime } from "@devchestra/store";
 import { hashJson } from "../hash.js";
-import type { BrowserPollPorts, PollProbeOutcome } from "./ports.js";
+import type { BrowserPollPorts, PollProbeOutcome, PollSourceProvenance } from "./ports.js";
 
 /** Probe runs kept per workflow when ticks keep triggering. Quiet ticks delete theirs. */
 export const POLL_PROBE_RUN_KEEP = 20;
@@ -177,12 +177,33 @@ export class PollScheduler {
     // The probe deadline stays below the interval; the node timeout is a backstop.
     const configuredMs = pollProbeTimeoutMin(probe) * 60_000;
     const timeoutMs = Math.max(1000, Math.min(configuredMs, intervalSeconds * 1000 - 1000));
+    // External pollers probe from the exact armed bundle, never the live
+    // source. A row whose frozen metadata was lost fails the tick instead.
+    let provenance: PollSourceProvenance | null = null;
+    if (runtime.sourceBindingId !== null) {
+      provenance = armedProvenanceOf(runtime);
+      if (provenance === null) {
+        this.#record(runtime, {
+          outcome: "failed",
+          error:
+            "The armed external poller is missing its frozen bundle metadata. Refresh the trigger before it can probe.",
+        });
+        this.#prune(runtime);
+        return;
+      }
+    }
     let probeOutcome: PollProbeOutcome;
     try {
       probeOutcome = await this.#ports.runs.probe({
         projectId: runtime.projectId,
         workflowId: runtime.workflowId,
         snapshot: runtime.snapshot as NormalizedWorkflow,
+        ...(provenance === null
+          ? {}
+          : {
+              sourceBindingId: provenance.sourceBindingId,
+              sourceProvenance: provenance,
+            }),
         probe,
         workspace: polling.workspace ?? "project",
         timeoutMs,
@@ -248,6 +269,16 @@ export class PollScheduler {
     dedupeKey: string | null,
   ): Promise<void> {
     let runId: string;
+    const provenance = runtime.sourceBindingId === null ? null : armedProvenanceOf(runtime);
+    if (runtime.sourceBindingId !== null && provenance === null) {
+      this.#record(runtime, {
+        outcome: "failed",
+        error:
+          "The armed external poller is missing its frozen bundle metadata. Refresh the trigger before it can launch runs.",
+      });
+      this.#prune(runtime);
+      return;
+    }
     try {
       const launched = await this.#ports.runs.launch({
         projectId: runtime.projectId,
@@ -257,6 +288,8 @@ export class PollScheduler {
         params: params as JsonObject,
         workspace: { mode: "new-worktree" },
         workflowDependencies: runtime.bundle,
+        ...(runtime.sourceBindingId === null ? {} : { sourceBindingId: runtime.sourceBindingId }),
+        ...(provenance === null ? {} : { sourceProvenance: provenance }),
       });
       runId = launched.runId;
       // Ticks never await runs; a failed run must not surface as unhandled.
@@ -305,7 +338,11 @@ export class PollScheduler {
    */
   #stillArmed(runtime: PollTriggerRuntime): boolean {
     try {
-      const current = this.#ports.store.pollTriggers.trigger(runtime.projectId, runtime.workflowId);
+      const current = this.#ports.store.pollTriggers.trigger(
+        runtime.projectId,
+        runtime.workflowId,
+        runtime.sourceBindingId,
+      );
       return (
         current?.armed === true &&
         current.pollerId === runtime.pollerId &&
@@ -319,13 +356,39 @@ export class PollScheduler {
 
   #prune(runtime: PollTriggerRuntime): void {
     try {
+      // Explicit binding (null = built-in only): probe runs of another source
+      // shipping the same workflow id are never pruned by this poller.
       this.#ports.store.runs.pruneProbeRuns(
         runtime.projectId,
         runtime.workflowId,
         POLL_PROBE_RUN_KEEP,
+        runtime.sourceBindingId,
       );
     } catch (error) {
       this.#log(`poll probe run prune did not complete: ${messageOf(error)}`);
     }
   }
+}
+
+/**
+ * Validates the frozen provenance stored with an external poller against the
+ * row's own digest/revision columns. Null means the metadata was lost or
+ * tampered with; callers fail the tick rather than probing live source.
+ */
+function armedProvenanceOf(runtime: PollTriggerRuntime): PollSourceProvenance | null {
+  const stored = runtime.provenance;
+  if (
+    stored === null ||
+    runtime.bundleDigest === null ||
+    runtime.bundleDigest === "" ||
+    runtime.executionRevision === null ||
+    runtime.executionRevision === "" ||
+    stored.sourceBindingId !== runtime.sourceBindingId ||
+    stored.workflowId !== runtime.workflowId ||
+    stored.bundleDigest !== runtime.bundleDigest ||
+    stored.executionRevision !== runtime.executionRevision
+  ) {
+    return null;
+  }
+  return stored as unknown as PollSourceProvenance;
 }

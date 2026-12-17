@@ -352,6 +352,7 @@ export class ApiClientBase {
           archived: query.archived,
           project: query.project,
           workflow: query.workflow,
+          sourceBindingId: query.sourceBindingId,
           status: query.status,
           cursor: query.cursor,
           limit: query.limit,
@@ -378,24 +379,32 @@ export class ApiClientBase {
     );
   }
 
-  archiveWorkflowRuns(projectId: string, workflowId: string): Promise<{ ok: true }> {
+  archiveWorkflowRuns(
+    projectId: string,
+    workflowId: string,
+    options: ApiRequestOptions & { sourceBindingId?: string } = {},
+  ): Promise<{ ok: true }> {
     return this.request(
       "POST",
       ["projects", projectId, "workflows", workflowId, "archive-runs"],
       z.object({ ok: z.literal(true) }),
-      this.req({}, { body: {}, mutation: true }),
+      this.req(options, {
+        body: {},
+        mutation: true,
+        query: { sourceBindingId: options.sourceBindingId },
+      }),
     );
   }
 
   projectRunSummaries(
     projectId: string,
-    options: ApiRequestOptions = {},
+    options: ApiRequestOptions & { sourceBindingId?: string } = {},
   ): Promise<RunListResponse> {
     return this.request(
       "GET",
       ["projects", projectId, "run-summaries"],
       runListResponseSchema,
-      this.req(options),
+      this.req(options, { query: { sourceBindingId: options.sourceBindingId } }),
     );
   }
 

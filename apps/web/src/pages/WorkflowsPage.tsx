@@ -1,4 +1,5 @@
 import type { WorkflowListItem } from "@devchestra/api";
+import { workflowGroupKey } from "@devchestra/core";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
@@ -18,6 +19,7 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { classifyError } from "../api/client.js";
 import { queryKeys, useBootstrap, useProjectWorkflows, useWorkflowGroups } from "../api/hooks.js";
+import { isExternalSource, sourceKeyFor, sourceLabelFor } from "../api/workflowSources.js";
 import { describeWorkflowError, isConflictError, workflowApi } from "../editor/api/workflowApi.js";
 import { ConfirmDialog } from "../editor/controls/ConfirmDialog.js";
 import {
@@ -31,6 +33,7 @@ import { formatTime } from "../ui/format.js";
 import { ProjectHeader } from "../ui/ProjectHeader.js";
 import { AuthState, EmptyState, LoadingState, NetworkError, NotFoundState } from "../ui/states.js";
 import { GroupControls, GroupSelect } from "../workflows/GroupControls.js";
+import "../styles/workflow-library-source.css";
 
 function ValidationStatus({ item }: { item: WorkflowListItem }) {
   const summary = item.validationSummary;
@@ -72,6 +75,7 @@ export function WorkflowsPage() {
   const groups = useWorkflowGroups(pid, canQuery);
   const [createOpen, setCreateOpen] = useState(false);
   const [createMode, setCreateMode] = useState<CreateWorkflowDialogMode>("gallery");
+  const [sourceFilter, setSourceFilter] = useState("all");
   const [relinkOpen, setRelinkOpen] = useState(false);
   const [deleting, setDeleting] = useState<WorkflowListItem | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -178,15 +182,50 @@ export function WorkflowsPage() {
     void queryClient.invalidateQueries({ queryKey: queryKeys.workflows(pid) });
   };
 
+  const sourceOptions = new Map<string, string>();
+  for (const item of workflows.data?.items ?? []) {
+    const key = sourceKeyFor(item);
+    if (!sourceOptions.has(key)) sourceOptions.set(key, sourceLabelFor(item));
+  }
+  const visibleItems =
+    sourceFilter === "all"
+      ? (workflows.data?.items ?? [])
+      : (workflows.data?.items ?? []).filter((item) => sourceKeyFor(item) === sourceFilter);
+
+  const sourceOf = (item: WorkflowListItem): string | undefined =>
+    isExternalSource(item) ? (item.sourceBindingId ?? undefined) : undefined;
+
+  const groupKeyOf = (item: WorkflowListItem): string =>
+    workflowGroupKey({
+      sourceBindingId: isExternalSource(item) ? (item.sourceBindingId ?? null) : null,
+      workflowId: item.id,
+    });
+
+  const editorPathOf = (item: WorkflowListItem): string => {
+    const source = sourceOf(item);
+    return source === undefined
+      ? `/p/${pid}/w/${item.id}`
+      : `/p/${pid}/w/${item.id}?sourceBindingId=${encodeURIComponent(source)}`;
+  };
+
   const duplicateWorkflow = async (item: WorkflowListItem): Promise<void> => {
     setRowActionBusy(item.id);
     setActionNotice(null);
     try {
-      const source = await workflowApi.get(pid, item.id);
-      const existingIds = new Set((workflows.data?.items ?? []).map((entry) => entry.id));
+      const sourceId = sourceOf(item);
+      const source =
+        sourceId === undefined
+          ? await workflowApi.get(pid, item.id)
+          : await workflowApi.get(pid, item.id, { sourceBindingId: sourceId });
+      const itemSourceKey = sourceKeyFor(item);
+      const existingIds = new Set(
+        (workflows.data?.items ?? [])
+          .filter((entry) => sourceKeyFor(entry) === itemSourceKey)
+          .map((entry) => entry.id),
+      );
       const nextId = nextDuplicateWorkflowId(item.id, existingIds);
       const nextName = `${source.workflow.name} (Copy)`.slice(0, 200);
-      const created = await workflowApi.create(pid, {
+      const input = {
         id: nextId,
         name: nextName,
         workflow: {
@@ -194,7 +233,11 @@ export function WorkflowsPage() {
           id: nextId,
           name: nextName,
         },
-      });
+      };
+      const created =
+        sourceId === undefined
+          ? await workflowApi.create(pid, input)
+          : await workflowApi.create(pid, input, { sourceBindingId: sourceId });
       refetchList();
       setActionNotice({
         kind: "info",
@@ -211,7 +254,11 @@ export function WorkflowsPage() {
     setRowActionBusy(item.id);
     setActionNotice(null);
     try {
-      const doc = await workflowApi.get(pid, item.id);
+      const sourceId = sourceOf(item);
+      const doc =
+        sourceId === undefined
+          ? await workflowApi.get(pid, item.id)
+          : await workflowApi.get(pid, item.id, { sourceBindingId: sourceId });
       downloadWorkflowJson(doc.workflow);
       setActionNotice({ kind: "info", text: `Exported ${doc.workflow.id}.json.` });
     } catch (error) {
@@ -226,7 +273,12 @@ export function WorkflowsPage() {
     setDeletePending(true);
     setDeleteError(null);
     try {
-      await workflowApi.remove(pid, deleting.id, deleting.etag);
+      const sourceId = sourceOf(deleting);
+      if (sourceId === undefined) {
+        await workflowApi.remove(pid, deleting.id, deleting.etag);
+      } else {
+        await workflowApi.remove(pid, deleting.id, deleting.etag, { sourceBindingId: sourceId });
+      }
       setDeleting(null);
       refetchList();
       void queryClient.invalidateQueries({ queryKey: queryKeys.groups(pid) });
@@ -295,6 +347,24 @@ export function WorkflowsPage() {
                     <p>Organize the workflows in this project.</p>
                   </div>
                   <span className="sp" />
+                  {sourceOptions.size > 0 ? (
+                    <label className="workflow-source-filter">
+                      <span className="faint">Source</span>
+                      <select
+                        className="input"
+                        value={sourceFilter}
+                        aria-label="Filter by workflow source"
+                        onChange={(event) => setSourceFilter(event.target.value)}
+                      >
+                        <option value="all">All sources</option>
+                        {[...sourceOptions].map(([key, label]) => (
+                          <option key={key} value={key}>
+                            {label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ) : null}
                   <GroupControls projectId={pid} groups={groups.data} />
                 </div>
               ) : groups.isError ? (
@@ -339,8 +409,9 @@ export function WorkflowsPage() {
                       .sort((a, b) => a.name.localeCompare(b.name)),
                     { id: "", name: "Ungrouped" },
                   ].map((group) => {
-                    const items = (workflows.data?.items ?? []).filter(
-                      (item) => (groups.data?.document.memberships[item.id] ?? "") === group.id,
+                    const items = visibleItems.filter(
+                      (item) =>
+                        (groups.data?.document.memberships[groupKeyOf(item)] ?? "") === group.id,
                     );
                     return (
                       <section className="workflow-group" key={group.id || "ungrouped"}>
@@ -364,23 +435,34 @@ export function WorkflowsPage() {
                               items.map((item) => (
                                 <article
                                   className="workflow-item"
-                                  key={item.id}
-                                  data-testid={`workflow-row-${item.id}`}
+                                  key={groupKeyOf(item)}
+                                  data-testid={`workflow-row-${groupKeyOf(item)}`}
                                 >
                                   <div className="workflow-item-icon">
                                     <Workflow size={17} aria-hidden="true" />
                                   </div>
                                   <div className="workflow-item-main">
-                                    <Link
-                                      className="workflow-item-title"
-                                      to={`/p/${pid}/w/${item.id}`}
-                                    >
+                                    <Link className="workflow-item-title" to={editorPathOf(item)}>
                                       {item.name}
                                     </Link>
                                     {item.description ? (
                                       <p className="workflow-description">{item.description}</p>
                                     ) : null}
                                     <div className="workflow-meta">
+                                      <span
+                                        className="pill"
+                                        data-testid="workflow-source-label"
+                                        title={
+                                          isExternalSource(item)
+                                            ? `Source binding ${item.sourceBindingId ?? ""}`
+                                            : "Built-in project source"
+                                        }
+                                      >
+                                        {sourceLabelFor(item)}
+                                      </span>
+                                      {item.editMode === "read-only" ? (
+                                        <span className="pill amber">Read-only</span>
+                                      ) : null}
                                       <span className="mono" title={item.relativeFile}>
                                         {item.relativeFile}
                                       </span>
@@ -400,13 +482,27 @@ export function WorkflowsPage() {
                                           <GroupSelect
                                             projectId={pid}
                                             workflowId={item.id}
+                                            workflowKey={groupKeyOf(item)}
+                                            groupLabel={
+                                              isExternalSource(item)
+                                                ? `${sourceLabelFor(item)}:${item.id}`
+                                                : item.id
+                                            }
                                             groups={groups.data}
                                           />
                                         ) : null}
                                         <button
                                           type="button"
                                           className="workflow-menu-item"
-                                          disabled={rowActionBusy === item.id}
+                                          disabled={
+                                            rowActionBusy === item.id ||
+                                            item.editMode === "read-only"
+                                          }
+                                          title={
+                                            item.editMode === "read-only"
+                                              ? "This workflow source is read-only."
+                                              : undefined
+                                          }
                                           onClick={(event) => {
                                             event.currentTarget
                                               .closest("details")
@@ -433,7 +529,14 @@ export function WorkflowsPage() {
                                         <button
                                           type="button"
                                           className="workflow-menu-delete"
+                                          disabled={item.editMode === "read-only"}
+                                          title={
+                                            item.editMode === "read-only"
+                                              ? "This workflow source is read-only."
+                                              : undefined
+                                          }
                                           onClick={() => {
+                                            if (item.editMode === "read-only") return;
                                             setDeleteError(null);
                                             setDeleting(item);
                                           }}
@@ -470,11 +573,20 @@ export function WorkflowsPage() {
         open={createOpen}
         projectId={pid}
         initialMode={createMode}
+        initialSourceBindingId={
+          sourceFilter !== "all" && sourceFilter !== "builtin" ? sourceFilter : undefined
+        }
         onClose={() => setCreateOpen(false)}
         onCreated={(document) => {
           setCreateOpen(false);
           refetchList();
-          navigate(`/p/${pid}/w/${document.workflow.id}`);
+          const external = isExternalSource(document);
+          const sourceBindingId = external ? (document.sourceBindingId ?? null) : null;
+          navigate(
+            sourceBindingId === null
+              ? `/p/${pid}/w/${document.workflow.id}`
+              : `/p/${pid}/w/${document.workflow.id}?sourceBindingId=${encodeURIComponent(sourceBindingId)}`,
+          );
         }}
       />
       <RelinkProjectDialog

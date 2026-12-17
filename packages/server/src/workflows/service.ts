@@ -1,5 +1,6 @@
 import { realpathSync } from "node:fs";
 import type { WorkflowTemplate } from "@devchestra/api";
+import { isBuiltInBindingId } from "@devchestra/core";
 import {
   hashWorkflow,
   MAX_WORKFLOW_FILE_BYTES,
@@ -15,6 +16,10 @@ import {
 } from "@devchestra/schema";
 import { assertProjectPathAllowed } from "../browser/workflow.js";
 import { DevChestraError } from "../errors.js";
+import type {
+  ResolvedWorkflowSource,
+  WorkflowSourceService,
+} from "../workflow-sources/registry.js";
 import { buildBlueprintWorkflow } from "./blueprints.js";
 import {
   assertWorkflowId,
@@ -25,16 +30,15 @@ import {
   type ManagedPaths,
   managedPaths,
   readManagedFile,
+  readSourcePromptFile,
   replaceManagedFile,
+  sourcePaths,
 } from "./io.js";
 import { withProjectLock } from "./lock.js";
 
-export interface WorkflowProject {
-  id: string;
-  path: string;
-  kind: "git" | "folder";
-  missing: boolean;
-}
+import type { WorkflowProject } from "./project.js";
+
+export type { WorkflowProject } from "./project.js";
 
 export interface WorkflowValidationSummary {
   ok: boolean;
@@ -42,7 +46,15 @@ export interface WorkflowValidationSummary {
   warnings: number;
 }
 
-export interface WorkflowListItemView {
+export interface WorkflowSourceFields {
+  sourceBindingId: string | null;
+  workflowSourceId: string | null;
+  sourceAlias: string | null;
+  editMode: "editable" | "read-only";
+  sourceKind: "builtin" | "local-checkout";
+}
+
+export interface WorkflowListItemView extends WorkflowSourceFields {
   id: string;
   name: string;
   description: string | null;
@@ -52,7 +64,7 @@ export interface WorkflowListItemView {
   validationSummary: WorkflowValidationSummary;
 }
 
-export interface WorkflowDocumentView {
+export interface WorkflowDocumentView extends WorkflowSourceFields {
   workflow: WorkflowFile;
   text: string;
   etag: string;
@@ -76,9 +88,12 @@ export interface RunWorkflowInput {
   etag: string;
 }
 
-export interface RunWorkflowSnapshot {
+export interface RunWorkflowSnapshot extends WorkflowSourceFields {
   workflowId: string;
+  /** Path relative to the SOURCE root (e.g. `workflows/review.json`). */
   workflowFile: string;
+  /** Path relative to the source root; same value as `workflowFile`. */
+  workflowRelativePath: string;
   snapshot: NormalizedWorkflow;
   snapshotRaw: string;
   workflowHash: string;
@@ -90,6 +105,15 @@ export interface ResolvedChildWorkflow {
   normalized: NormalizedWorkflow;
   hash: string;
   text: string;
+  sourceBindingId?: string | null;
+  workflowSourceId?: string | null;
+  relativeFile?: string;
+  sourceAlias?: string | null;
+}
+
+/** Explicit source selector carried by source-aware calls. */
+export interface WorkflowSourceSelector {
+  sourceBindingId?: string | null | undefined;
 }
 
 /**
@@ -99,21 +123,29 @@ export interface ResolvedChildWorkflow {
 export type ChildWorkflowReader = (
   project: WorkflowProject,
   workflowId: string,
+  options?: WorkflowSourceSelector | { resolved?: ResolvedWorkflowSource },
 ) => Promise<ResolvedChildWorkflow>;
 
 export interface ManagedWorkflowServiceDeps {
   dataDir: string;
   providers?: string[];
   now?: () => number;
+  /**
+   * Workflow-source registry. When absent the service is built-in-only
+   * (legacy behavior) and an explicit sourceBindingId is rejected.
+   */
+  sources?: WorkflowSourceService;
 }
 
 export class ManagedWorkflowService {
   readonly #dataDir: string;
   readonly #providers: string[] | undefined;
+  readonly #sources: WorkflowSourceService | undefined;
 
   constructor(deps: ManagedWorkflowServiceDeps) {
     this.#dataDir = deps.dataDir;
     this.#providers = deps.providers;
+    this.#sources = deps.sources;
   }
 
   #root(project: WorkflowProject): string {
@@ -136,27 +168,158 @@ export class ManagedWorkflowService {
     }
   }
 
-  #paths(project: WorkflowProject, create: boolean): ManagedPaths {
-    const root = this.#root(project);
-    const paths = managedPaths(root, { create });
+  /**
+   * Resolves the effective source. Returns null only for the legacy
+   * no-registry built-in fallback. An explicit external binding without a
+   * configured registry is rejected instead of silently reading built-in
+   * files (which would merge two sources' histories).
+   */
+  #resolveSource(
+    project: WorkflowProject,
+    selector?: WorkflowSourceSelector | { resolved?: ResolvedWorkflowSource } | null,
+  ): ResolvedWorkflowSource | null {
+    if (
+      selector !== undefined &&
+      selector !== null &&
+      "resolved" in selector &&
+      selector.resolved !== undefined
+    ) {
+      if (selector.resolved.projectId !== project.id) {
+        throw new DevChestraError("E_NOT_FOUND", "Workflow source binding not found.");
+      }
+      return selector.resolved;
+    }
+    const sourceBindingId =
+      selector !== undefined && selector !== null && "sourceBindingId" in selector
+        ? selector.sourceBindingId
+        : undefined;
+    if (this.#sources === undefined) {
+      if (!isBuiltInBindingId(sourceBindingId)) {
+        throw new DevChestraError(
+          "E_NOT_SUPPORTED",
+          "Workflow sources are not configured on this service; compose it with a WorkflowSourceService.",
+        );
+      }
+      return null;
+    }
+    return this.#sources.resolve(project, sourceBindingId);
+  }
+
+  #sourceFields(resolved: ResolvedWorkflowSource | null): WorkflowSourceFields {
+    if (resolved === null) {
+      return {
+        sourceBindingId: null,
+        workflowSourceId: null,
+        sourceAlias: null,
+        editMode: "editable",
+        sourceKind: "builtin",
+      };
+    }
+    // Built-in responses keep the legacy null selector fields: `alias:` and
+    // explicit binding ids are for external sources, and clients use null to
+    // mean the built-in project source.
+    const builtin = resolved.kind === "builtin";
+    return {
+      sourceBindingId: builtin ? null : resolved.bindingId,
+      workflowSourceId: builtin ? null : resolved.sourceId,
+      sourceAlias: builtin ? null : resolved.alias,
+      editMode: resolved.editMode,
+      sourceKind: resolved.kind,
+    };
+  }
+
+  /** Mutations require an enabled, editable, present source. */
+  #assertWritable(resolved: ResolvedWorkflowSource | null): void {
+    if (resolved === null) return;
+    if (!resolved.enabled) {
+      throw new DevChestraError(
+        "E_CONFLICT",
+        "This workflow source binding is disabled; enable it before editing or running.",
+      );
+    }
+    if (resolved.missing) throw this.#missingSourceError(resolved);
+    if (resolved.editMode !== "editable") {
+      throw new DevChestraError(
+        "E_FORBIDDEN",
+        "This workflow source is read-only; saves and deletes are rejected.",
+      );
+    }
+  }
+
+  #assertRunnable(resolved: ResolvedWorkflowSource | null): void {
+    if (resolved === null) return;
+    if (!resolved.enabled) {
+      throw new DevChestraError(
+        "E_CONFLICT",
+        "This workflow source binding is disabled; enable it before running.",
+      );
+    }
+    if (resolved.missing) throw this.#missingSourceError(resolved);
+  }
+
+  #missingSourceError(resolved: ResolvedWorkflowSource): DevChestraError {
+    return resolved.kind === "builtin"
+      ? new DevChestraError(
+          "E_CONFLICT",
+          "Project path is missing; relink the project before editing workflows.",
+        )
+      : new DevChestraError(
+          "E_CONFLICT",
+          "Workflow source path is missing; relink the workflow source before editing workflows.",
+        );
+  }
+
+  #pathsFor(
+    project: WorkflowProject,
+    resolved: ResolvedWorkflowSource | null,
+    create: boolean,
+  ): ManagedPaths {
+    if (resolved === null) {
+      const root = this.#root(project);
+      const paths = managedPaths(root, { create });
+      if (paths === null) {
+        throw new DevChestraError("E_NOT_FOUND", "The project has no managed workflows yet.");
+      }
+      return paths;
+    }
+    if (resolved.missing) throw this.#missingSourceError(resolved);
+    const paths = sourcePaths(resolved.root, resolved.workflowsRelativeDir, { create });
     if (paths === null) {
-      throw new DevChestraError("E_NOT_FOUND", "The project has no managed workflows yet.");
+      throw new DevChestraError("E_NOT_FOUND", "The source has no managed workflows yet.");
     }
     return paths;
   }
 
-  #context(project: WorkflowProject): { providers?: string[]; projectKind: "git" | "folder" } {
+  #context(
+    project: WorkflowProject,
+    resolved: ResolvedWorkflowSource | null = null,
+  ): {
+    providers?: string[];
+    projectKind: "git" | "folder";
+    allowSourcePromptPaths?: boolean;
+  } {
     return {
       projectKind: project.kind,
       ...(this.#providers === undefined ? {} : { providers: this.#providers }),
+      ...(resolved?.kind === "local-checkout" && resolved.manifest !== null
+        ? { allowSourcePromptPaths: true }
+        : {}),
     };
   }
 
-  #validate(file: WorkflowFile, project: WorkflowProject): ValidationReport {
-    return validateWorkflow(file, this.#context(project));
+  #validate(
+    file: WorkflowFile,
+    project: WorkflowProject,
+    resolved: ResolvedWorkflowSource | null = null,
+  ): ValidationReport {
+    return validateWorkflow(file, this.#context(project, resolved));
   }
 
-  #document(project: WorkflowProject, file: ManagedFile): WorkflowDocumentView {
+  #document(
+    project: WorkflowProject,
+    file: ManagedFile,
+    resolved: ResolvedWorkflowSource | null = null,
+  ): WorkflowDocumentView {
     const parsed = parseWorkflowJsonOrThrow(file.text);
     if (parsed.id !== file.id) {
       throw new DevChestraError("E_VALIDATION", "Workflow id must equal the file stem.", {
@@ -164,13 +327,14 @@ export class ManagedWorkflowService {
         expected: file.id,
       });
     }
-    const validation = this.#validate(parsed, project);
+    const validation = this.#validate(parsed, project, resolved);
     return {
       workflow: parsed,
       text: file.text,
       etag: file.etag,
       relativeFile: file.relativeFile,
       validation,
+      ...this.#sourceFields(resolved),
     };
   }
 
@@ -179,15 +343,31 @@ export class ManagedWorkflowService {
    * saves and removals, so a webhook arm or refresh reads one consistent file.
    * Do not call it from inside another `exclusive` run for the same project.
    */
-  exclusive<T>(project: WorkflowProject, run: () => Promise<T>): Promise<T> {
-    return withProjectLock(realpathSync.native(this.#root(project)), run);
+  exclusive<T>(
+    project: WorkflowProject,
+    run: () => Promise<T>,
+    selector?: WorkflowSourceSelector,
+  ): Promise<T> {
+    const resolved = this.#resolveSource(project, selector);
+    if (resolved === null) {
+      return withProjectLock(realpathSync.native(this.#root(project)), run);
+    }
+    if (resolved.missing) throw this.#missingSourceError(resolved);
+    // Lock key is the canonical SOURCE root: two projects sharing one
+    // checkout serialize their saves against each other.
+    return withProjectLock(resolved.root, run);
   }
 
   listPage(
     project: WorkflowProject,
-    options: { cursor?: string; limit: number },
+    options: { cursor?: string; limit: number; sourceBindingId?: string | null },
   ): { items: WorkflowListItemView[]; nextCursor: string | null } {
-    const paths = managedPaths(this.#root(project), { create: false });
+    const resolved = this.#resolveSource(project, options);
+    if (resolved?.missing) throw this.#missingSourceError(resolved);
+    const paths =
+      resolved === null
+        ? managedPaths(this.#root(project), { create: false })
+        : sourcePaths(resolved.root, resolved.workflowsRelativeDir, { create: false });
     if (paths === null) return { items: [], nextCursor: null };
     const ids = listManagedIds(paths);
     let start = 0;
@@ -212,7 +392,7 @@ export class ManagedWorkflowService {
         if (workflow.id !== file.id) {
           throw new DevChestraError("E_VALIDATION", "Workflow id must equal the file stem.");
         }
-        const validation = this.#validate(workflow, project);
+        const validation = this.#validate(workflow, project, resolved);
         items.push({
           id: file.id,
           name: workflow.name,
@@ -225,6 +405,7 @@ export class ManagedWorkflowService {
             errors: validation.errors.length,
             warnings: validation.warnings.length,
           },
+          ...this.#sourceFields(resolved),
         });
       } catch {
         items.push({
@@ -235,6 +416,7 @@ export class ManagedWorkflowService {
           etag: file.etag,
           updatedAt: file.updatedAt,
           validationSummary: { ok: false, errors: 1, warnings: 0 },
+          ...this.#sourceFields(resolved),
         });
       }
     }
@@ -246,15 +428,21 @@ export class ManagedWorkflowService {
     };
   }
 
-  get(project: WorkflowProject, id: string): WorkflowDocumentView {
+  get(
+    project: WorkflowProject,
+    id: string,
+    selector?: WorkflowSourceSelector,
+  ): WorkflowDocumentView {
     assertWorkflowId(id);
-    const paths = this.#paths(project, false);
-    return this.#document(project, readManagedFile(paths, id));
+    const resolved = this.#resolveSource(project, selector);
+    const paths = this.#pathsFor(project, resolved, false);
+    return this.#document(project, readManagedFile(paths, id), resolved);
   }
 
   async create(
     project: WorkflowProject,
     input: CreateWorkflowInput,
+    selector?: WorkflowSourceSelector,
   ): Promise<WorkflowDocumentView> {
     if (
       input.workflow !== undefined &&
@@ -267,7 +455,9 @@ export class ManagedWorkflowService {
         "Workflow id and name must match the create request; template cannot be combined with workflow.",
       );
     }
-    const paths = this.#paths(project, true);
+    const resolved = this.#resolveSource(project, selector);
+    this.#assertWritable(resolved);
+    const paths = this.#pathsFor(project, resolved, true);
     const explicitId = input.id === undefined ? null : assertWorkflowId(input.id);
     const template = input.template ?? "blank";
     return withProjectLock(paths.root, async () => {
@@ -280,7 +470,7 @@ export class ManagedWorkflowService {
         assertSize(text);
         try {
           const created = createManagedFile(paths, id, Buffer.from(text, "utf8"));
-          return this.#document(project, created);
+          return this.#document(project, created, resolved);
         } catch (error) {
           if (
             explicitId === null &&
@@ -301,6 +491,7 @@ export class ManagedWorkflowService {
     id: string,
     workflow: WorkflowFile,
     expectedEtag: string,
+    selector?: WorkflowSourceSelector,
   ): Promise<WorkflowDocumentView> {
     assertWorkflowId(id);
     if (workflow.id !== id) {
@@ -312,25 +503,44 @@ export class ManagedWorkflowService {
     const parsed = parseWorkflowOrThrow(workflow);
     const text = serializeOrThrow(parsed);
     assertSize(text);
-    const paths = this.#paths(project, true);
+    const resolved = this.#resolveSource(project, selector);
+    this.#assertWritable(resolved);
+    const paths = this.#pathsFor(project, resolved, true);
     return withProjectLock(paths.root, async () => {
       const saved = replaceManagedFile(paths, id, Buffer.from(text, "utf8"), expectedEtag);
-      return this.#document(project, saved);
+      return this.#document(project, saved, resolved);
     });
   }
 
-  async remove(project: WorkflowProject, id: string, expectedEtag: string): Promise<void> {
+  async remove(
+    project: WorkflowProject,
+    id: string,
+    expectedEtag: string,
+    selector?: WorkflowSourceSelector,
+  ): Promise<void> {
     assertWorkflowId(id);
-    const paths = this.#paths(project, false);
+    const resolved = this.#resolveSource(project, selector);
+    this.#assertWritable(resolved);
+    const paths = this.#pathsFor(project, resolved, false);
     await withProjectLock(paths.root, async () => {
       deleteManagedFile(paths, id, expectedEtag);
     });
   }
 
-  validate(project: WorkflowProject, id: string, workflow: WorkflowFile): ValidationReport {
+  validate(
+    project: WorkflowProject,
+    id: string,
+    workflow: WorkflowFile,
+    selector?: WorkflowSourceSelector,
+  ): ValidationReport {
+    // Validation is against the TARGET project's kind/providers; the source
+    // only selects which file the route id refers to. Resolve so an unknown
+    // or disabled binding fails the same way as the other routes.
+    const resolved = this.#resolveSource(project, selector);
+    this.#assertRunnable(resolved);
     assertWorkflowId(id);
     const parsed = parseWorkflowOrThrow(workflow);
-    const validation = this.#validate(parsed, project);
+    const validation = this.#validate(parsed, project, resolved);
     if (parsed.id !== id) {
       return {
         ...validation,
@@ -349,13 +559,45 @@ export class ManagedWorkflowService {
     return validation;
   }
 
+  /**
+   * Prompt assets for one workflow. External sources resolve `promptFile`
+   * from the SOURCE root and inline it; the built-in source keeps the
+   * historic managed-run rejection so existing behavior does not change.
+   */
+  #promptsFor(
+    workflow: WorkflowFile,
+    resolved: ResolvedWorkflowSource | null,
+    surface: string,
+  ): Record<string, string> | undefined {
+    const nodes = [...workflowNodes(workflow.graph)].filter(
+      (node) => node.type === "agent" && node.promptFile !== undefined,
+    );
+    if (nodes.length === 0) return undefined;
+    if (resolved === null || resolved.kind === "builtin") {
+      throw new DevChestraError(
+        "E_NOT_SUPPORTED",
+        `promptFile is not supported for ${surface} yet; inline the prompt and save.`,
+        { nodeIds: nodes.map((node) => node.id) },
+      );
+    }
+    const prompts: Record<string, string> = {};
+    for (const node of nodes) {
+      if (node.type !== "agent" || node.promptFile === undefined) continue;
+      prompts[node.promptFile] = readSourcePromptFile(resolved.root, node.promptFile);
+    }
+    return prompts;
+  }
+
   async run(
     project: WorkflowProject,
     id: string,
     input: RunWorkflowInput,
+    selector?: WorkflowSourceSelector,
   ): Promise<RunWorkflowSnapshot> {
     assertWorkflowId(id);
-    const paths = this.#paths(project, false);
+    const resolved = this.#resolveSource(project, selector);
+    this.#assertRunnable(resolved);
+    const paths = this.#pathsFor(project, resolved, false);
     const file = readManagedFile(paths, id);
     if (file.etag !== input.etag) {
       throw new DevChestraError(
@@ -371,17 +613,8 @@ export class ManagedWorkflowService {
         expected: id,
       });
     }
-    const prompts = [...workflowNodes(workflow.graph)].filter(
-      (node) => node.type === "agent" && node.promptFile !== undefined,
-    );
-    if (prompts.length > 0) {
-      throw new DevChestraError(
-        "E_NOT_SUPPORTED",
-        "promptFile is not supported for managed workflow runs yet; inline the prompt and save.",
-        { nodeIds: prompts.map((node) => node.id) },
-      );
-    }
-    const validation = this.#validate(workflow, project);
+    const prompts = this.#promptsFor(workflow, resolved, "managed workflow runs");
+    const validation = this.#validate(workflow, project, resolved);
     if (!validation.ok) {
       throw new DevChestraError(
         "E_VALIDATION",
@@ -398,7 +631,12 @@ export class ManagedWorkflowService {
         issues: params.errors,
       });
     }
-    const normalized = normalizeWorkflow(workflow);
+    const normalized = normalizeWorkflow(workflow, {
+      ...(prompts === undefined ? {} : { prompts }),
+      ...(resolved?.kind === "local-checkout" && resolved.manifest !== null
+        ? { allowSourcePromptPaths: true }
+        : {}),
+    });
     if (!normalized.ok) {
       throw new DevChestraError("E_VALIDATION", normalized.error.message, normalized.error.details);
     }
@@ -406,10 +644,12 @@ export class ManagedWorkflowService {
     return {
       workflowId: id,
       workflowFile: file.relativeFile,
+      workflowRelativePath: file.relativeFile,
       snapshot: normalized.value,
       snapshotRaw: file.text,
       workflowHash,
       params: input.params ?? {},
+      ...this.#sourceFields(resolved),
     };
   }
 
@@ -422,9 +662,12 @@ export class ManagedWorkflowService {
   async readChildNormalized(
     project: WorkflowProject,
     workflowId: string,
+    selector?: WorkflowSourceSelector | { resolved?: ResolvedWorkflowSource },
   ): Promise<ResolvedChildWorkflow> {
     assertWorkflowId(workflowId);
-    const paths = this.#paths(project, false);
+    const resolved = this.#resolveSource(project, selector);
+    this.#assertRunnable(resolved);
+    const paths = this.#pathsFor(project, resolved, false);
     let file: ManagedFile;
     try {
       file = readManagedFile(paths, workflowId);
@@ -435,17 +678,8 @@ export class ManagedWorkflowService {
     if (workflow.id !== workflowId) {
       throw new DevChestraError("E_VALIDATION", "Workflow id must equal the file stem.");
     }
-    const prompts = [...workflowNodes(workflow.graph)].filter(
-      (node) => node.type === "agent" && node.promptFile !== undefined,
-    );
-    if (prompts.length > 0) {
-      throw new DevChestraError(
-        "E_NOT_SUPPORTED",
-        "promptFile is not supported for child workflow runs yet; inline the prompt and save.",
-        { nodeIds: prompts.map((node) => node.id) },
-      );
-    }
-    const validation = this.#validate(workflow, project);
+    const prompts = this.#promptsFor(workflow, resolved, "child workflow runs");
+    const validation = this.#validate(workflow, project, resolved);
     if (!validation.ok) {
       throw new DevChestraError(
         "E_VALIDATION",
@@ -453,12 +687,27 @@ export class ManagedWorkflowService {
         { issues: validation.errors },
       );
     }
-    const normal = normalizeWorkflow(workflow);
+    const normal = normalizeWorkflow(workflow, {
+      ...(prompts === undefined ? {} : { prompts }),
+      ...(resolved?.kind === "local-checkout" && resolved.manifest !== null
+        ? { allowSourcePromptPaths: true }
+        : {}),
+    });
     if (!normal.ok) {
       throw new DevChestraError("E_VALIDATION", normal.error.message, normal.error.details);
     }
     const hash = await hashWorkflow(normal.value);
-    return { id: workflowId, normalized: normal.value, hash, text: file.text };
+    const external = resolved !== null && resolved.kind !== "builtin";
+    return {
+      id: workflowId,
+      normalized: normal.value,
+      hash,
+      text: file.text,
+      sourceBindingId: external ? resolved.bindingId : null,
+      workflowSourceId: external ? resolved.sourceId : null,
+      relativeFile: file.relativeFile,
+      sourceAlias: external ? resolved.alias : null,
+    };
   }
 }
 

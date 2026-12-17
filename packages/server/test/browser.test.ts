@@ -1199,10 +1199,12 @@ describe("static serving", () => {
       "/settings/providers",
       "/settings/models",
       "/settings/usage",
+      "/settings/sources",
       "/p/proj-1/settings",
       "/p/proj-1/settings/providers",
       "/p/proj-1/settings/models",
       "/p/proj-1/settings/usage",
+      "/p/proj-1/settings/sources",
     ]) {
       const settings = await h.app.request(url(path), { headers: cookieHeaders() });
       expect(settings.status, path).toBe(200);

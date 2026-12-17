@@ -76,6 +76,12 @@ const runCreatedPayloadSchema = strict({
   params: jsonObjectSchema,
   budgets: jsonObjectSchema,
   baseSha: optionalString,
+  sourceBindingId: z.string().min(1).max(128).nullable().optional(),
+  workflowSourceId: z.string().min(1).max(128).nullable().optional(),
+  workflowRelativePath: z.string().min(1).max(1024).nullable().optional(),
+  sourceAlias: z.string().min(1).max(128).nullable().optional(),
+  sourceBundleDigest: z.string().min(1).max(512).nullable().optional(),
+  sourceSnapshotId: z.string().min(1).max(512).nullable().optional(),
   kind: runKindSchema,
 });
 

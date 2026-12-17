@@ -1,6 +1,7 @@
 import { now, type Runtime } from "./runtime.js";
 import type { EnsureProjectInput, ProjectRecord, RelinkProjectInput } from "./types.js";
 import { fail } from "./util.js";
+import { ensureBuiltInBinding } from "./workflow-sources.js";
 
 interface ProjectRow {
   id: string;
@@ -42,6 +43,9 @@ export function ensureProject(runtime: Runtime, input: EnsureProjectInput): void
        ON CONFLICT(id) DO UPDATE SET removed_at = NULL`,
     )
     .run(input.id, input.name, input.path, input.kind, now(runtime));
+  // Every project owns a reserved built-in binding for its managed workflows;
+  // creating it here backfills pre-existing projects on re-registration.
+  ensureBuiltInBinding(runtime, input.id);
 }
 
 export function listProjects(runtime: Runtime): ProjectRecord[] {

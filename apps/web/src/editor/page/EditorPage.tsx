@@ -1,6 +1,6 @@
 import { AlertTriangle, Link2 } from "lucide-react";
 import { useState } from "react";
-import { useParams } from "react-router-dom";
+import { useParams, useSearchParams } from "react-router-dom";
 import { classifyError } from "../../api/client.js";
 import { useBootstrap, useWorkflowDocument } from "../../api/hooks.js";
 import { Topbar } from "../../shell/Topbar.js";
@@ -11,12 +11,29 @@ import { WorkflowEditor } from "./WorkflowEditor.js";
 
 export function EditorRoute() {
   const { pid = "", wid = "" } = useParams();
-  return <EditorLoader key={`${pid}:${wid}`} pid={pid} wid={wid} />;
+  const [params] = useSearchParams();
+  const sourceBindingId = params.get("sourceBindingId") ?? undefined;
+  return (
+    <EditorLoader
+      key={`${pid}:${wid}:${sourceBindingId ?? ""}`}
+      pid={pid}
+      wid={wid}
+      sourceBindingId={sourceBindingId}
+    />
+  );
 }
 
-function EditorLoader({ pid, wid }: { pid: string; wid: string }) {
+function EditorLoader({
+  pid,
+  wid,
+  sourceBindingId,
+}: {
+  pid: string;
+  wid: string;
+  sourceBindingId?: string | undefined;
+}) {
   const bootstrap = useBootstrap();
-  const documentQuery = useWorkflowDocument(pid, wid);
+  const documentQuery = useWorkflowDocument(pid, wid, sourceBindingId);
   const [override, setOverride] = useState<WorkflowDocument | null>(null);
   const [epoch, setEpoch] = useState(0);
   const [relinkOpen, setRelinkOpen] = useState(false);
@@ -140,7 +157,11 @@ function EditorLoader({ pid, wid }: { pid: string; wid: string }) {
           <div className="content">
             <NotFoundState
               title="Workflow not found"
-              message={`No workflow "${wid}" exists in this project.`}
+              message={
+                sourceBindingId === undefined
+                  ? `No workflow "${wid}" exists in this project.`
+                  : `No workflow "${wid}" exists in the selected workflow source.`
+              }
               backTo={`/p/${pid}/workflows`}
               backLabel="Back to workflows"
             />
@@ -161,9 +182,10 @@ function EditorLoader({ pid, wid }: { pid: string; wid: string }) {
 
   return (
     <WorkflowEditor
-      key={`${pid}:${wid}:${epoch}`}
+      key={`${pid}:${wid}:${sourceBindingId ?? ""}:${epoch}`}
       project={project}
       workflowId={wid}
+      sourceBindingId={sourceBindingId}
       document={document}
       onReloaded={(fresh) => {
         setOverride(fresh);

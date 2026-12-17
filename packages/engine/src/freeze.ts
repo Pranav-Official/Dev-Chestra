@@ -3,6 +3,40 @@ import { applyModelTiers, type EffectiveModelTiers, MODEL_TIERS } from "@devches
 import { analyzeWorkflowPlan } from "./graph-plan.js";
 import type { WorkflowResolver } from "./types.js";
 
+/**
+ * Parse one workflow-call reference. Bare ids stay bare. `alias:bareId` is
+ * accepted only when the alias names the parent run's own source (same-source
+ * child); any other qualifier is an unsupported cross-source call in v1.
+ */
+export function parseChildWorkflowRef(ref: string, parentAlias: string | null | undefined): string {
+  const cut = ref.indexOf(":");
+  if (cut === -1) return ref;
+  const alias = ref.slice(0, cut);
+  const bare = ref.slice(cut + 1);
+  if (
+    parentAlias === null ||
+    parentAlias === undefined ||
+    parentAlias === "" ||
+    alias !== parentAlias
+  ) {
+    throw new DevChestraError(
+      "E_WORKFLOW_INVALID",
+      `Cross-source workflow call '${ref}' is not supported; child workflows must belong to the parent's source`,
+      { details: { ref, parentAlias: parentAlias ?? null } },
+    );
+  }
+  if (!/^[a-z0-9-]{1,64}$/u.test(bare)) {
+    throw new DevChestraError(
+      "E_WORKFLOW_INVALID",
+      `Workflow call '${ref}' has an invalid workflow id`,
+      {
+        details: { ref },
+      },
+    );
+  }
+  return bare;
+}
+
 export const WORKFLOW_MAX_DEPTH = 8;
 export const WORKFLOW_MAX_TOTAL = 32;
 
@@ -48,6 +82,10 @@ export async function freezeWorkflowBundle(options: {
    * each firing resolves tiers on the machine that runs it.
    */
   transform?: ((snapshot: unknown) => Promise<unknown>) | undefined;
+  /** External-source context: same-source child resolution + cross-source rejection. */
+  sourceBindingId?: string | undefined;
+  sourceAlias?: string | null | undefined;
+  bundleDigest?: string | undefined;
 }): Promise<{ bundle: Record<string, unknown>; hashes: Record<string, string> }> {
   const rootPlan = analyzeWorkflowPlan(analyzable(options.rootSnapshot));
   if (!rootPlan.ok) throw rootPlan.error;
@@ -88,7 +126,13 @@ export async function freezeWorkflowBundle(options: {
           `Workflow '${id}' has no frozen definition and no workflowResolver is configured`,
         );
       }
-      const resolved = await options.resolver.resolve(options.projectId, id);
+      const resolved = await options.resolver.resolve(options.projectId, id, {
+        ...(options.sourceBindingId === undefined
+          ? {}
+          : { sourceBindingId: options.sourceBindingId }),
+        ...(options.bundleDigest === undefined ? {} : { bundleDigest: options.bundleDigest }),
+        alias: options.sourceAlias ?? null,
+      });
       if (!resolved.ok) throw resolved.error;
       if (resolved.value.id !== id) {
         throw new DevChestraError(
@@ -108,7 +152,10 @@ export async function freezeWorkflowBundle(options: {
     hashes[id] = await hashJson(snapshot);
     let height = 1;
     for (const child of referencedWorkflowIds(snapshot)) {
-      height = Math.max(height, 1 + (await visit(child)));
+      height = Math.max(
+        height,
+        1 + (await visit(parseChildWorkflowRef(child, options.sourceAlias))),
+      );
     }
     visiting.delete(id);
     if (height > WORKFLOW_MAX_DEPTH) {
@@ -120,7 +167,9 @@ export async function freezeWorkflowBundle(options: {
     heights.set(id, height);
     return height;
   };
-  for (const id of referencedWorkflowIds(options.rootSnapshot)) await visit(id);
+  for (const id of referencedWorkflowIds(options.rootSnapshot)) {
+    await visit(parseChildWorkflowRef(id, options.sourceAlias));
+  }
   return { bundle, hashes };
 }
 

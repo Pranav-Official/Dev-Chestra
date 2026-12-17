@@ -18,7 +18,7 @@ import {
 } from "./cursor.js";
 import { getExecution } from "./executions.js";
 import { type EventRow, normalizeCachedView, requireRun, rowToEnvelope } from "./projection.js";
-import { getRun } from "./runs.js";
+import { getRun, sourceBindingClause } from "./runs.js";
 import { type Runtime, withReadTx } from "./runtime.js";
 import type {
   EventPage,
@@ -63,6 +63,12 @@ interface RunSummaryRow {
   project_path: string;
   project_kind: "git" | "folder";
   workflow_id: string;
+  source_binding_id?: string | null;
+  workflow_source_id?: string | null;
+  workflow_relative_path?: string | null;
+  source_alias?: string | null;
+  source_bundle_digest?: string | null;
+  source_snapshot_id?: string | null;
   workflow_hash: string;
   run_number: number;
   kind: "run" | "node_test" | "poll_probe";
@@ -87,6 +93,12 @@ function mapRunSummary(row: RunSummaryRow): RunSummary {
     projectPath: row.project_path,
     projectKind: row.project_kind,
     workflowId: row.workflow_id,
+    sourceBindingId: row.source_binding_id ?? null,
+    workflowSourceId: row.workflow_source_id ?? null,
+    workflowRelativePath: row.workflow_relative_path ?? null,
+    sourceAlias: row.source_alias ?? null,
+    sourceBundleDigest: row.source_bundle_digest ?? null,
+    sourceSnapshotId: row.source_snapshot_id ?? null,
     workflowHash: row.workflow_hash,
     runNumber: row.run_number,
     kind: row.kind,
@@ -105,10 +117,19 @@ function mapRunSummary(row: RunSummaryRow): RunSummary {
 export function listRuns(runtime: Runtime, filters: RunListFilters = {}): RunListPage {
   const statuses = normalizeRunStatuses(filters.status);
   const includeProbeRuns = filters.includeProbeRuns ?? false;
+  const sourceFingerprint =
+    filters.sourceBindingId === null ||
+    filters.sourceBindingId === "" ||
+    filters.sourceBindingId === "builtin"
+      ? "__builtin__"
+      : filters.sourceBindingId;
   const query = {
     kind: "runs" as const,
     projectId: filters.projectId ?? null,
     workflowId: filters.workflowId ?? null,
+    // Legacy unfiltered cursors keep their exact fingerprint; any explicit
+    // source selector becomes part of the query identity.
+    ...(filters.sourceBindingId === undefined ? {} : { sourceBindingId: sourceFingerprint }),
     status: statuses,
     archived: filters.archived ?? false,
     includeProbeRuns,
@@ -129,6 +150,24 @@ export function listRuns(runtime: Runtime, filters: RunListFilters = {}): RunLis
   if (filters.workflowId !== undefined) {
     where.push("r.workflow_id = ?");
     params.push(filters.workflowId);
+  }
+  if (filters.sourceBindingId !== undefined) {
+    if (
+      filters.projectId === undefined &&
+      (filters.sourceBindingId === null ||
+        filters.sourceBindingId === "" ||
+        filters.sourceBindingId === "builtin")
+    ) {
+      fail("E_VALIDATION", "Filtering by the built-in source requires a projectId filter");
+    }
+    const clause = sourceBindingClause(
+      runtime,
+      filters.projectId ?? "",
+      filters.sourceBindingId,
+      "r.",
+    );
+    where.push(clause.sql.replace(/^\s*AND\s+/u, ""));
+    params.push(...clause.params);
   }
   if (statuses !== null) {
     where.push(`r.status IN (${statuses.map(() => "?").join(", ")})`);
@@ -153,7 +192,9 @@ export function listRuns(runtime: Runtime, filters: RunListFilters = {}): RunLis
   const rows = runtime.db
     .prepare(
       `SELECT r.id, r.project_id, p.name AS project_name, p.path AS project_path,
-              p.kind AS project_kind, r.workflow_id, r.workflow_hash, r.run_number,
+              p.kind AS project_kind, r.workflow_id, r.source_binding_id, r.workflow_source_id,
+              r.workflow_relative_path, r.source_alias, r.source_bundle_digest, r.source_snapshot_id,
+              r.workflow_hash, r.run_number,
               r.kind, r.status, r.created_at, r.started_at, r.ended_at, r.pause_reason,
               r.cost_usd, r.tokens, r.active_ms, r.paused_ms, r.archived_at
          FROM runs r JOIN projects p ON p.id = r.project_id
@@ -176,25 +217,32 @@ export function listRuns(runtime: Runtime, filters: RunListFilters = {}): RunLis
 export function workflowRunSummaries(
   runtime: Runtime,
   projectId: string,
-  options: { includeProbeRuns?: boolean } = {},
+  options: { includeProbeRuns?: boolean; sourceBindingId?: string | null } = {},
 ): RunSummary[] {
+  // Partition by (binding, workflow): two sources shipping the same workflow
+  // id keep separate recent-history rows instead of merging into one slot.
+  const clause = sourceBindingClause(runtime, projectId, options.sourceBindingId, "");
   const rows = runtime.db
     .prepare(`
     WITH ranked AS (
-      SELECT id, ROW_NUMBER() OVER (PARTITION BY workflow_id ORDER BY created_at DESC, id DESC) AS position
+      SELECT id, ROW_NUMBER() OVER (
+        PARTITION BY workflow_id, COALESCE(source_binding_id, '')
+        ORDER BY created_at DESC, id DESC) AS position
       FROM runs WHERE project_id = ? AND archived_at IS NULL
-      ${options.includeProbeRuns === true ? "" : "AND kind != 'poll_probe'"}
+      ${options.includeProbeRuns === true ? "" : "AND kind != 'poll_probe'"} ${clause.sql}
     )
     SELECT r.id, r.project_id, p.name AS project_name, p.path AS project_path,
-      p.kind AS project_kind, r.workflow_id, r.workflow_hash, r.run_number,
+      p.kind AS project_kind, r.workflow_id, r.source_binding_id, r.workflow_source_id,
+      r.workflow_relative_path, r.source_alias, r.source_bundle_digest, r.source_snapshot_id,
+      r.workflow_hash, r.run_number,
       r.kind, r.status, r.created_at, r.started_at, r.ended_at, r.pause_reason,
       r.cost_usd, r.tokens, r.active_ms, r.paused_ms, r.archived_at,
       CASE WHEN json_type(r.snapshot_json, '$.name') = 'text' THEN json_extract(r.snapshot_json, '$.name') ELSE NULL END AS workflow_name
     FROM ranked JOIN runs r ON r.id = ranked.id JOIN projects p ON p.id = r.project_id
     WHERE ranked.position <= 3 AND p.removed_at IS NULL
-    ORDER BY r.workflow_id, r.created_at DESC, r.id DESC
+    ORDER BY r.workflow_id, COALESCE(r.source_binding_id, ''), r.created_at DESC, r.id DESC
   `)
-    .all(projectId) as RunSummaryRow[];
+    .all(projectId, ...clause.params) as RunSummaryRow[];
   return rows.map(mapRunSummary);
 }
 

@@ -5,6 +5,7 @@ import { AlertTriangle, Info, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useBlocker, useNavigate } from "react-router-dom";
 import { useStore } from "zustand";
+import { isExternalSource, useProjectWorkflowSources } from "../../api/workflowSources.js";
 import {
   type CommandPaletteAction,
   useCommandPaletteStore,
@@ -65,14 +66,44 @@ export function WorkflowEditor({
   project,
   workflowId,
   document,
+  sourceBindingId,
   onReloaded,
 }: {
   project: ProjectView;
   workflowId: string;
   document: import("../api/workflowApi.js").WorkflowDocument;
+  /** Explicit external source selector from the route; omitted = built-in source. */
+  sourceBindingId?: string | undefined;
   onReloaded: (document: import("../api/workflowApi.js").WorkflowDocument) => void;
 }) {
   const pid = project.id;
+  const externalSource = isExternalSource(document) || sourceBindingId !== undefined;
+  const sourcesQuery = useProjectWorkflowSources(pid, externalSource);
+  const binding = sourcesQuery.data?.items.find(
+    (item) =>
+      item.bindingId === (document.sourceBindingId ?? sourceBindingId) &&
+      (document.sourceBindingId ?? sourceBindingId) !== null,
+  );
+  const sourceDisabled = externalSource && binding !== undefined && !binding.enabled;
+  const readOnlySource =
+    document.editMode === "read-only" || binding?.editMode === "read-only" || sourceDisabled;
+  const effectiveSourceAlias =
+    document.sourceAlias ?? binding?.alias ?? (externalSource ? (sourceBindingId ?? null) : null);
+  const sourceDestination =
+    document.sourceKind === "local-checkout" || externalSource
+      ? {
+          label: effectiveSourceAlias ?? "External source",
+          kind: "local-checkout" as const,
+          relativeFile: document.relativeFile,
+          readOnly: document.editMode === "read-only" || binding?.editMode === "read-only",
+          ...(sourceDisabled ? { disabled: true } : {}),
+        }
+      : {
+          label: "Project",
+          kind: "builtin" as const,
+          relativeFile: document.relativeFile,
+          readOnly: false,
+        };
   const navigate = useNavigate();
   const [model] = useState(() => createEditorModel(document.workflow));
   const file = useStore(model, (state) => state.file);
@@ -83,16 +114,18 @@ export function WorkflowEditor({
 
   const [controller] = useState(() => {
     const autosave = new WorkflowAutosave({
-      docId: `${pid}/${workflowId}`,
+      docId: `${pid}/${sourceBindingId ?? "builtin"}/${workflowId}`,
       contentDebounceMs: 600,
       layoutDebounceMs: 5_000,
       save: async (request) => {
         try {
-          const saved = await workflowApi.save(pid, workflowId, {
+          const saveInput = {
             workflow: request.workflow,
             baseEtag: request.baseEtag,
             signal: request.signal,
-          });
+            ...(sourceBindingId === undefined ? {} : { sourceBindingId }),
+          };
+          const saved = await workflowApi.save(pid, workflowId, saveInput);
           return { ok: true, etag: saved.etag, validation: saved.validation };
         } catch (error) {
           if (isConflictError(error)) {
@@ -168,13 +201,14 @@ export function WorkflowEditor({
 
   const commit = useCallback(
     (outcome: CommandOutcome) => {
+      if (readOnlySource) return;
       if (!outcome.ok) {
         setNotice(outcome.error);
         return;
       }
       if (outcome.change !== null) controller.change(outcome.state.file, outcome.change);
     },
-    [controller],
+    [controller, readOnlySource],
   );
 
   const changeRouting = useCallback(
@@ -194,10 +228,11 @@ export function WorkflowEditor({
   const handleAutoLayout = useCallback(
     (direction: LayoutDirection) => {
       setLayoutDirection(direction);
+      if (readOnlySource) return;
       commit(model.getState().autoLayout(direction));
       setFitViewTrigger((count) => count + 1);
     },
-    [commit, model],
+    [commit, model, readOnlySource],
   );
 
   const handleExport = useCallback(() => {
@@ -226,13 +261,14 @@ export function WorkflowEditor({
   }, [dirty]);
 
   const save = useCallback(async (): Promise<boolean> => {
+    if (readOnlySource) return false;
     const ok = await controller.saveNow();
     if (ok) {
       lastAck.current = controller.getSnapshot().savedRevision;
       model.getState().markSaved(controller.getSnapshot().savedRevision);
     }
     return ok;
-  }, [controller, model]);
+  }, [controller, model, readOnlySource]);
 
   // Global Shift+L shortcut for one-click auto-layout when not typing in a field.
   useEffect(() => {
@@ -361,21 +397,26 @@ export function WorkflowEditor({
     if (buffer.valid === false) {
       return { ok: false, message: buffer.reason ?? "Fix the invalid form buffer before running." };
     }
-    const saved = await save();
-    if (!saved) {
-      const snapshot = controller.getSnapshot();
-      return {
-        ok: false,
-        message:
-          snapshot.error ??
-          "The workflow could not be saved. Resolve the save error or conflict before running.",
-      };
+    if (!readOnlySource) {
+      const saved = await save();
+      if (!saved) {
+        const snapshot = controller.getSnapshot();
+        return {
+          ok: false,
+          message:
+            snapshot.error ??
+            "The workflow could not be saved. Resolve the save error or conflict before running.",
+        };
+      }
     }
     const snapshot = controller.getSnapshot();
     if (snapshot.etag === null)
       return { ok: false, message: "The workflow has no saved revision." };
     try {
-      const report = await workflowApi.validate(pid, workflowId, model.getFile());
+      const report =
+        sourceBindingId === undefined
+          ? await workflowApi.validate(pid, workflowId, model.getFile())
+          : await workflowApi.validate(pid, workflowId, model.getFile(), { sourceBindingId });
       if (!report.ok) {
         return {
           ok: false,
@@ -386,13 +427,16 @@ export function WorkflowEditor({
       return { ok: false, message: describeWorkflowError(error) };
     }
     return { ok: true, etag: snapshot.etag };
-  }, [buffer, controller, model, pid, save, workflowId]);
+  }, [buffer, controller, model, pid, readOnlySource, save, sourceBindingId, workflowId]);
 
   const reloadFromServer = async (): Promise<void> => {
     setConflictBusy(true);
     setConflictError(null);
     try {
-      const fresh = await workflowApi.get(pid, workflowId);
+      const fresh =
+        sourceBindingId === undefined
+          ? await workflowApi.get(pid, workflowId)
+          : await workflowApi.get(pid, workflowId, { sourceBindingId });
       setConflictAction(null);
       onReloaded(fresh);
     } catch (error) {
@@ -406,7 +450,10 @@ export function WorkflowEditor({
     setConflictBusy(true);
     setConflictError(null);
     try {
-      const fresh = await workflowApi.get(pid, workflowId);
+      const fresh =
+        sourceBindingId === undefined
+          ? await workflowApi.get(pid, workflowId)
+          : await workflowApi.get(pid, workflowId, { sourceBindingId });
       controller.setBaseEtag(fresh.etag);
       const ok = await save();
       if (ok) {
@@ -543,12 +590,24 @@ export function WorkflowEditor({
         layoutDirection={layoutDirection}
         onChangeLayoutDirection={setLayoutDirection}
         onExport={handleExport}
+        readOnly={readOnlySource}
+        runBlockedReason={
+          sourceDisabled
+            ? "This workflow source binding is disabled. Enable it in project settings before running."
+            : null
+        }
+        saveDestination={sourceDestination}
         webhook={
           <WebhookTriggerControl
             projectId={pid}
             workflowId={workflowId}
             savedRevision={autosave.savedRevision}
-            armBlockedReason={armBlockedReason}
+            armBlockedReason={
+              sourceDisabled
+                ? "Enable this workflow source binding in project settings before arming."
+                : armBlockedReason
+            }
+            {...(externalSource && sourceBindingId !== undefined ? { sourceBindingId } : {})}
           />
         }
         poll={
@@ -557,8 +616,13 @@ export function WorkflowEditor({
               projectId={pid}
               workflowId={workflowId}
               savedRevision={autosave.savedRevision}
-              armBlockedReason={armBlockedReason}
+              armBlockedReason={
+                sourceDisabled
+                  ? "Enable this workflow source binding in project settings before arming."
+                  : armBlockedReason
+              }
               probeType={pollProbeType}
+              {...(externalSource && sourceBindingId !== undefined ? { sourceBindingId } : {})}
             />
           ) : undefined
         }
@@ -616,15 +680,29 @@ export function WorkflowEditor({
         </div>
       )}
 
+      {readOnlySource ? (
+        <div className="banner amber" role="status" data-testid="readonly-source-banner">
+          <AlertTriangle size={16} aria-hidden="true" />
+          <span>
+            <b>This workflow source is read-only.</b>{" "}
+            {sourceDisabled
+              ? "Its binding is disabled for this project; enable it in Settings to save or run."
+              : "Editing and saving are disabled. You can still inspect and run the saved workflow."}
+          </span>
+        </div>
+      ) : null}
       <div className="editor-workspace">
         <ProviderStateProvider value={providerState}>
           <div className="editor-canvas-host">
-            <NodePalette file={file} onAdd={(type) => commit(model.getState().addNode(type))} />
+            {readOnlySource ? null : (
+              <NodePalette file={file} onAdd={(type) => commit(model.getState().addNode(type))} />
+            )}
             <EditorCanvas
               onLoopOpen={setLoopBodyOpenRequest}
               file={file}
               selection={selection}
               issues={issues}
+              readOnly={readOnlySource}
               onSelectionChange={(next) => model.getState().select(next)}
               onChange={(next, change) => {
                 const before = model.getState().revision;
@@ -643,49 +721,60 @@ export function WorkflowEditor({
               fitViewTrigger={fitViewTrigger}
             />
           </div>
-          <Inspector
-            loopBodyOpenRequested={
-              probeSelection !== null
-                ? false
-                : (node?.type === "loop" || node?.type === "foreach") &&
-                  loopBodyOpenRequest === node.id
-            }
-            onLoopBodyOpenHandled={clearLoopBodyOpenRequest}
-            node={activeNode}
-            projectId={pid}
-            issues={inspectorIssues}
-            graph={file.graph}
-            edges={file.graph.edges}
-            probeMode={probeSelection !== null}
-            onSelectProbe={(probeNodeId) =>
-              model.getState().select({ kind: "node", nodeId: probeNodeId })
-            }
-            onPatch={(nodeId, patch) => {
-              if (probeSelection !== null) {
-                const current = probeSelection.probe;
-                const record = { ...(patch as Record<string, unknown>) };
-                delete record.id;
-                delete record.type;
-                delete record.output;
-                delete record.workspace;
-                delete record.context;
-                delete record.promptFile;
-                delete record.allowFailure;
-                delete record.ui;
-                const nextProbe = { ...current, ...record } as typeof current;
-                (nextProbe as { id: string }).id = "probe";
-                commit(
-                  model.getState().updateNode(probeSelection.startId, {
-                    polling: { ...probeSelection.start.polling, probe: nextProbe },
-                  } as Partial<WorkflowNode>),
-                );
-                return;
-              }
-              commit(model.getState().updateNode(nodeId, patch));
-            }}
-            onRoutingChange={changeRouting}
-            onBufferValidityChange={onBufferValidityChange}
-          />
+          {(() => {
+            const inspector = (
+              <Inspector
+                loopBodyOpenRequested={
+                  probeSelection !== null
+                    ? false
+                    : (node?.type === "loop" || node?.type === "foreach") &&
+                      loopBodyOpenRequest === node.id
+                }
+                onLoopBodyOpenHandled={clearLoopBodyOpenRequest}
+                node={activeNode}
+                projectId={pid}
+                issues={inspectorIssues}
+                graph={file.graph}
+                edges={file.graph.edges}
+                probeMode={probeSelection !== null}
+                onSelectProbe={(probeNodeId) =>
+                  model.getState().select({ kind: "node", nodeId: probeNodeId })
+                }
+                onPatch={(nodeId, patch) => {
+                  if (probeSelection !== null) {
+                    const current = probeSelection.probe;
+                    const record = { ...(patch as Record<string, unknown>) };
+                    delete record.id;
+                    delete record.type;
+                    delete record.output;
+                    delete record.workspace;
+                    delete record.context;
+                    delete record.promptFile;
+                    delete record.allowFailure;
+                    delete record.ui;
+                    const nextProbe = { ...current, ...record } as typeof current;
+                    (nextProbe as { id: string }).id = "probe";
+                    commit(
+                      model.getState().updateNode(probeSelection.startId, {
+                        polling: { ...probeSelection.start.polling, probe: nextProbe },
+                      } as Partial<WorkflowNode>),
+                    );
+                    return;
+                  }
+                  commit(model.getState().updateNode(nodeId, patch));
+                }}
+                onRoutingChange={changeRouting}
+                onBufferValidityChange={onBufferValidityChange}
+              />
+            );
+            return readOnlySource ? (
+              <fieldset disabled className="editor-readonly-fieldset">
+                {inspector}
+              </fieldset>
+            ) : (
+              inspector
+            );
+          })()}
         </ProviderStateProvider>
       </div>
 
@@ -693,8 +782,16 @@ export function WorkflowEditor({
         open={runOpen}
         projectId={pid}
         workflowId={workflowId}
+        workflowSourceBindingId={sourceBindingId}
         file={file}
         validation={validation.current ? validation.report : null}
+        source={{
+          label: sourceDestination.kind === "builtin" ? "Project source" : sourceDestination.label,
+          kind: sourceDestination.kind,
+          relativeFile: document.relativeFile,
+          revision: document.etag,
+          readOnly: document.editMode === "read-only" || binding?.editMode === "read-only",
+        }}
         onClose={() => setRunOpen(false)}
         onPrepare={prepareRun}
         onStarted={(runId) => {

@@ -330,7 +330,7 @@ export const HELP = `devchestra — local DevChestra runner and browser API
 
 Usage:
   devchestra start [--data-dir <dir>] [--port N] [--no-open] [--print-url] [--foreground|-f] [options]
-  devchestra run <workflow.json> --project <dir> [--data-dir <dir>] [options]
+  devchestra run <workflow.json|alias:workflowId> --project <dir> [--data-dir <dir>] [options]
   devchestra resume <runId> [--data-dir <dir>] [--retry-uncertain-shell] [options]
   devchestra stop [--data-dir <dir>] [--force] [--timeout <secs>] [--json]
   devchestra status [--data-dir <dir>] [--json]
@@ -338,7 +338,24 @@ Usage:
   devchestra version
   devchestra skill [<name>|--all]
   devchestra capabilities --json
-  devchestra project|workflow|run|approval|providers|settings --help
+  devchestra project|workflow|run|approval|trigger|webhook|poll|providers|settings --help
+  devchestra webhook status|arm|disarm|rotate|refresh <workflow|alias:wf> --project <dir> [--source <alias>]
+  devchestra poll status|arm|disarm|refresh|probe <workflow|alias:wf> --project <dir> [--source <alias>] [--interval <secs>]
+  devchestra trigger list
+  devchestra workflow-source register|add <path> [--name n] [--data-dir <dir>] [--json]
+  devchestra workflow-source list [--data-dir <dir>] [--json]
+  devchestra workflow-source show <sourceId|name> [--data-dir <dir>] [--json]
+  devchestra workflow-source relink <sourceId|name> <path> [--data-dir <dir>] [--json]
+  devchestra workflow-source remove <sourceId|name> [--data-dir <dir>] [--json]
+  devchestra project workflow-source attach <sourceId|name> --project <dir> --alias <a> [--edit-mode editable|read-only] [--disabled] [--data-dir <dir>] [--json]
+  devchestra project workflow-source register-and-attach <path> --project <dir> --alias <a> [--name n] [--edit-mode editable|read-only] [--disabled] [--data-dir <dir>] [--json]
+  devchestra project workflow-source show <alias|bindingId> --project <dir> [--data-dir <dir>] [--json]
+  devchestra project workflow-source update <alias|bindingId> --project <dir> [--alias a] [--edit-mode editable|read-only] [--enabled|--disabled] [--default] [--data-dir <dir>] [--json]
+  devchestra project workflow-source detach <alias|bindingId> --project <dir> [--data-dir <dir>] [--json]
+  devchestra project workflow-source list --project <dir> [--data-dir <dir>] [--json]
+  devchestra workflow list --project <dir> --source <alias> [--data-dir <dir>] [--json]
+  devchestra workflow-source --help   Workflow source manifest, layout and command details
+  devchestra run <alias>:<workflowId> --project <dir> [options]   (external source workflow)
 
 Options:
   --port N                    Start only: 0 = ephemeral; on EADDRINUSE retries ephemeral

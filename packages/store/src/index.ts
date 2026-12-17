@@ -16,7 +16,7 @@ export type {
   PollTriggerRecord,
   PollTriggerRuntime,
 } from "./poll-triggers.js";
-export { POLL_DEDUPE_RETENTION_MS } from "./poll-triggers.js";
+export { POLL_DEDUPE_RETENTION_MS, pollerBindingKey } from "./poll-triggers.js";
 export type { ProviderSettingRecord } from "./provider-settings.js";
 export type { ChildLink, RunBundle } from "./run-children.js";
 export type { SecretFinding } from "./secrets.js";
@@ -43,7 +43,9 @@ export type {
   ViewApi,
   WebhookSettingsApi,
   WebhooksApi,
+  WorkflowBundlesApi,
   WorkflowCallsApi,
+  WorkflowSourcesApi,
 } from "./store.js";
 export { openStore, Store } from "./store.js";
 export type {
@@ -53,6 +55,7 @@ export type {
   AlreadyAcceptedOutcome,
   ApprovalRecord,
   ApprovalWake,
+  AttachWorkflowSourceInput,
   BeginInvocationInput,
   CompleteAcceptedAfterRecoveryInput,
   CompleteExecutionInput,
@@ -83,6 +86,7 @@ export type {
   ProcessHistory,
   ProcessRecord,
   ProjectRecord,
+  ProjectWorkflowSourceBindingRecord,
   Receipt,
   RecordDecisionInput,
   RecordDeterministicOutputInput,
@@ -94,8 +98,10 @@ export type {
   RecordWorkspaceFinalizedInput,
   RecoveredExecution,
   RecoveryReport,
+  RegisterWorkflowSourceInput,
   RejectedSubmissionOutcome,
   RelinkProjectInput,
+  RelinkWorkflowSourceInput,
   RequestApprovalInput,
   RequestApprovalResult,
   ResolveApprovalInput,
@@ -111,12 +117,14 @@ export type {
   SubmitInput,
   SubmitOutcome,
   TranscriptHistory,
+  UpdateWorkflowSourceBindingInput,
   UsageFilter,
   UsageModelSummary,
   UsageProjectSummary,
   UsageProviderSummary,
   UsageSummary,
   ValidSubmission,
+  WorkflowSourceRecord,
 } from "./types.js";
 export type {
   ArmTriggerInput,
@@ -128,4 +136,5 @@ export type {
   WebhookClaimInput,
   WebhookDuplicate,
 } from "./webhooks.js";
-export { WEBHOOK_DELIVERY_RETENTION_MS } from "./webhooks.js";
+export { triggerBindingKey, WEBHOOK_DELIVERY_RETENTION_MS } from "./webhooks.js";
+export type { WorkflowBundleRecord } from "./workflow-bundles.js";

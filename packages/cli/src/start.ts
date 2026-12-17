@@ -286,12 +286,20 @@ function controllerFor(
         );
       }
       const workspace = input.workspace ?? { mode: "project" as const };
+      const sourceProvenance = input.sourceProvenance;
       const fingerprint = await hashJson({
         v: 1,
         workflowId: input.workflowId,
         snapshot: input.snapshot,
         params: input.params,
         workspace,
+        ...(sourceProvenance === undefined
+          ? {}
+          : {
+              sourceBindingId: sourceProvenance.sourceBindingId,
+              bundleDigest: sourceProvenance.bundleDigest,
+              executionRevision: sourceProvenance.executionRevision,
+            }),
       });
       const launched = await engine.launch({
         projectId: input.projectId,
@@ -300,6 +308,15 @@ function controllerFor(
         snapshotRaw: input.snapshotRaw,
         params: input.params as JsonObject,
         workspace,
+        ...(sourceProvenance === undefined
+          ? {}
+          : {
+              sourceBindingId: sourceProvenance.sourceBindingId,
+              sourceProvenance,
+              ...(input.workflowDependencies === undefined
+                ? {}
+                : { workflowDependencies: input.workflowDependencies }),
+            }),
         ...(input.idempotencyKey === undefined
           ? {}
           : {
@@ -584,7 +601,7 @@ export async function executeStart(
       createModelCatalogService({ dataDir, env: process.env });
     const sessionToken = createSessionToken();
     const instanceId = createInstanceId();
-    const pollPorts = createPollPorts(store, engine);
+    const pollPorts = createPollPorts(store, engine, dataDir);
     listener = await listen(
       deps.startBrowserServer ?? defaultBrowserFactory,
       {
@@ -597,7 +614,7 @@ export async function executeStart(
         version,
         ...(webRoot === undefined ? {} : { webRoot }),
         ...(options.secure === true ? {} : { noAuth: true }),
-        webhooks: createWebhookPorts(store, engine),
+        webhooks: createWebhookPorts(store, engine, dataDir),
         polling: pollPorts,
       },
       options.port,

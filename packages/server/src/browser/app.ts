@@ -28,6 +28,8 @@ import { mountWebhookIngress } from "../webhooks/ingress.js";
 import type { BrowserWebhookPorts } from "../webhooks/ports.js";
 import { mountWebhookRoutes } from "../webhooks/routes.js";
 import { WebhookService } from "../webhooks/service.js";
+import { WorkflowSourceService } from "../workflow-sources/registry.js";
+import { mountWorkflowSourceRoutes } from "../workflow-sources/routes.js";
 import { mountWorkflowRoutes } from "../workflows/routes.js";
 import { ManagedWorkflowService } from "../workflows/service.js";
 import { mountApprovalRoutes } from "./approval-routes.js";
@@ -114,6 +116,12 @@ export interface BrowserAppDeps {
   clis?: CliProbeSummary[];
   defaults?: { agentTimeoutMin: number; shellTimeoutMin: number };
   workflowService?: ManagedWorkflowService;
+  /**
+   * Workflow-source registry service. Defaults to one over
+   * `store.workflowSources` when the query port exposes it; otherwise the
+   * source routes answer 501 and workflows stay built-in-only.
+   */
+  workflowSourceService?: WorkflowSourceService;
   modelCatalog?: BrowserModelCatalogPort;
   providerSettings?: BrowserProviderSettingsPort;
   providerStatus?: ProviderStatusService;
@@ -214,13 +222,31 @@ export function createBrowserApp(deps: BrowserAppDeps): Hono {
     deps.validateResponses ?? process.env.NODE_ENV !== "production",
     deps.responseValidator,
   );
+  let webhookService: WebhookService | null = null;
+  let pollService: PollService | null = null;
+  const workflowSourceService =
+    deps.workflowSourceService ??
+    (deps.store.workflowSources === undefined
+      ? null
+      : new WorkflowSourceService({
+          registry: deps.store.workflowSources,
+          dataDir,
+          onDetachBinding: ({ binding }) => {
+            // Detach disarms both trigger kinds for that binding in one step
+            // before the binding row commits; accepted runs keep their own
+            // frozen bundle references and complete from retained bytes.
+            webhookService?.disarmForBinding(binding.projectId, binding.id);
+            pollService?.disarmForBinding(binding.projectId, binding.id);
+          },
+        }));
   const workflowService =
     deps.workflowService ??
     new ManagedWorkflowService({
       dataDir,
       ...(deps.providers === undefined ? {} : { providers: deps.providers }),
+      ...(workflowSourceService === null ? {} : { sources: workflowSourceService }),
     });
-  const webhookService =
+  webhookService =
     deps.webhooks === undefined
       ? null
       : new WebhookService({
@@ -229,11 +255,12 @@ export function createBrowserApp(deps: BrowserAppDeps): Hono {
           dataDir,
           getProject: (projectId) => deps.store.getProject(projectId),
           getRunStatus: async (runId) => (await deps.store.getRun(runId))?.status ?? null,
+          ...(workflowSourceService === null ? {} : { sources: workflowSourceService }),
           ...(deps.workspaceService === undefined
             ? {}
             : { workspaceService: deps.workspaceService }),
         });
-  const pollService =
+  pollService =
     deps.polling === undefined
       ? null
       : new PollService({
@@ -241,6 +268,7 @@ export function createBrowserApp(deps: BrowserAppDeps): Hono {
           workflows: workflowService,
           dataDir,
           getProject: (projectId) => deps.store.getProject(projectId),
+          ...(workflowSourceService === null ? {} : { sources: workflowSourceService }),
           ...(deps.workspaceService === undefined
             ? {}
             : { workspaceService: deps.workspaceService }),
@@ -404,11 +432,17 @@ export function createBrowserApp(deps: BrowserAppDeps): Hono {
     store: deps.store,
     controller: deps.controller,
     service: workflowService,
+    ...(workflowSourceService === null ? {} : { sources: workflowSourceService }),
     dataDir,
     ...(deps.workspaceService === undefined ? {} : { workspaceService: deps.workspaceService }),
     ...(deps.providerSettings === undefined ? {} : { providerSettings: deps.providerSettings }),
     ...(webhookService === null ? {} : { webhooks: webhookService }),
     ...(pollService === null ? {} : { polling: pollService }),
+    validate,
+  });
+  mountWorkflowSourceRoutes(app, {
+    store: deps.store,
+    sources: workflowSourceService,
     validate,
   });
   mountSettingsRoutes(app, { store: deps.store, dataDir, validate });
@@ -432,6 +466,7 @@ export function createBrowserApp(deps: BrowserAppDeps): Hono {
       archived: c.req.query("archived") || undefined,
       project: c.req.query("project") || undefined,
       workflow: c.req.query("workflow") || undefined,
+      sourceBindingId: c.req.query("sourceBindingId") || undefined,
       status: c.req.query("status") || undefined,
       cursor: c.req.query("cursor") || undefined,
       limit: c.req.query("limit") || undefined,
@@ -444,6 +479,9 @@ export function createBrowserApp(deps: BrowserAppDeps): Hono {
       limit: query.data.limit ?? 50,
       ...(query.data.project === undefined ? {} : { projectId: query.data.project }),
       ...(query.data.workflow === undefined ? {} : { workflowId: query.data.workflow }),
+      ...(query.data.sourceBindingId === undefined
+        ? {}
+        : { sourceBindingId: query.data.sourceBindingId }),
       ...(query.data.status === undefined ? {} : { status: [query.data.status] }),
       ...(query.data.cursor === undefined ? {} : { cursor: query.data.cursor }),
     });

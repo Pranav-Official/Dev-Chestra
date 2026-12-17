@@ -158,6 +158,21 @@ Works with the CLIs you already signed in to: Claude Code, Codex, OpenCode, and 
 
 Decision nodes are the one exception — they need their own keys. `setup:global` can set them up for you (see above), or copy `.env.example` to `.env` and fill in only the provider you use.
 
+## Shared external workflow sources
+
+Keep workflows in a separate local folder or Git checkout and reuse it across products. A source declares its frozen asset boundary with `devchestra-source.json` (`workflowsDir` plus `bundlePaths` for workflows, scripts, prompts and resources). Each run keeps the selected **product workspace** as cwd, while shell steps read the immutable per-run bundle through `DEVCHESTRA_WORKFLOW_DIR` (plus `DEVCHESTRA_WORKSPACE_DIR` and `DEVCHESTRA_RUN_DATA_DIR`). Product model tiers, providers and credentials stay owned by the product.
+
+```sh
+devchestra workflow-source register /work/team-automation --name team --json
+devchestra project add /work/product --no-starters
+devchestra project workflow-source attach team --project /work/product --alias automation --json
+devchestra start --headless
+devchestra workflow list --project /work/product --source automation
+devchestra run start automation:review --project /work/product --workspace new-worktree
+```
+
+The same source can be attached to several products with different aliases; bare workflow IDs always stay project-local. Scripts, prompts, resources and same-source child workflows are captured into a content-addressed bundle with an execution revision that changes on script-only edits. Paused/queued runs resume from the retained bundle, never from live source bytes. Source commands, source-aware authoring/history, and the full CLI/UI parity checklist are documented in [packages/cli/README.md](packages/cli/README.md) and [docs/plans/workflow-source-cli-parity.md](docs/plans/workflow-source-cli-parity.md).
+
 ## Model tiers: one workflow, any machine
 
 A workflow you commit shouldn't care which coding CLIs a teammate has installed. Instead of naming a CLI and model, an agent step can pick a **tier**: `high`, `medium` or `low`. Each machine maps the tiers to whatever it has, so the same workflow file runs everywhere without edits.

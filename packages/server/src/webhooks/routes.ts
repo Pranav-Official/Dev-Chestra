@@ -30,12 +30,23 @@ export function mountWebhookRoutes(app: Hono, deps: WebhookRouteDeps): void {
     return found;
   };
 
+  const bindingOf = (c: Context): { sourceBindingId?: string } | Response => {
+    const value = c.req.query("sourceBindingId");
+    if (value === undefined) return {};
+    if (value.length === 0 || value.length > 128) {
+      return c.json(errorBody("E_VALIDATION", "sourceBindingId is invalid."), 400);
+    }
+    return { sourceBindingId: value };
+  };
+
   app.get("/api/projects/:pid/workflows/:wid/webhook", async (c) => {
     const service = deps.service;
     if (service === null) return unavailable(c);
     const project = await projectOf(c);
     if (project instanceof Response) return project;
-    const body = await service.status(project, workflowOf(c), originOf(c));
+    const binding = bindingOf(c);
+    if (binding instanceof Response) return binding;
+    const body = await service.status(project, workflowOf(c), originOf(c), binding);
     deps.validate("WebhookTriggerStatus", body);
     return c.json(body);
   });
@@ -45,7 +56,9 @@ export function mountWebhookRoutes(app: Hono, deps: WebhookRouteDeps): void {
     if (service === null) return unavailable(c);
     const project = await projectOf(c);
     if (project instanceof Response) return project;
-    const body = await service.arm(project, workflowOf(c), originOf(c));
+    const binding = bindingOf(c);
+    if (binding instanceof Response) return binding;
+    const body = await service.arm(project, workflowOf(c), originOf(c), binding);
     deps.validate("WebhookTriggerResponse", body);
     return c.json(body);
   });
@@ -55,7 +68,9 @@ export function mountWebhookRoutes(app: Hono, deps: WebhookRouteDeps): void {
     if (service === null) return unavailable(c);
     const project = await projectOf(c);
     if (project instanceof Response) return project;
-    const body = await service.disarm(project, workflowOf(c), originOf(c));
+    const binding = bindingOf(c);
+    if (binding instanceof Response) return binding;
+    const body = await service.disarm(project, workflowOf(c), originOf(c), binding);
     deps.validate("WebhookTriggerStatus", body);
     return c.json(body);
   });
@@ -65,7 +80,9 @@ export function mountWebhookRoutes(app: Hono, deps: WebhookRouteDeps): void {
     if (service === null) return unavailable(c);
     const project = await projectOf(c);
     if (project instanceof Response) return project;
-    const body = await service.rotate(project, workflowOf(c), originOf(c));
+    const binding = bindingOf(c);
+    if (binding instanceof Response) return binding;
+    const body = await service.rotate(project, workflowOf(c), originOf(c), binding);
     deps.validate("WebhookTriggerResponse", body);
     return c.json(body);
   });
@@ -75,7 +92,9 @@ export function mountWebhookRoutes(app: Hono, deps: WebhookRouteDeps): void {
     if (service === null) return unavailable(c);
     const project = await projectOf(c);
     if (project instanceof Response) return project;
-    const body = await service.refresh(project, workflowOf(c), originOf(c));
+    const binding = bindingOf(c);
+    if (binding instanceof Response) return binding;
+    const body = await service.refresh(project, workflowOf(c), originOf(c), binding);
     deps.validate("WebhookTriggerStatus", body);
     return c.json(body);
   });

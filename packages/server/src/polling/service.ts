@@ -26,12 +26,13 @@ import { assertProjectPathAllowed } from "../browser/workflow.js";
 import { validateRunWorkspace } from "../browser/workspaces.js";
 import { DevChestraError, devchestraErrorCode } from "../errors.js";
 import { hashJson } from "../hash.js";
+import type { WorkflowDocumentView, WorkflowProject } from "../workflows/service.js";
 import type {
-  ManagedWorkflowService,
-  WorkflowDocumentView,
-  WorkflowProject,
-} from "../workflows/service.js";
-import type { BrowserPollPorts } from "./ports.js";
+  BrowserPollPorts,
+  PollSourceProvenance,
+  PollSourceResolution,
+  PollSourceResolverPort,
+} from "./ports.js";
 
 const NEW_WORKTREE: RunWorkspaceSelection = { mode: "new-worktree" };
 const REFRESH_MESSAGE_MAX = 500;
@@ -44,11 +45,39 @@ export function newPollerId(): string {
   return `pol_${randomBytes(16).toString("base64url")}`;
 }
 
+/** Per-operation source selector: omitted/null/"builtin" selects the built-in source. */
+export interface PollOperationOptions {
+  readonly sourceBindingId?: string | null;
+}
+
+/**
+ * The managed-workflow surface the polling service uses. Structurally the
+ * managed service (which gained the trailing source options); kept narrow so
+ * tests can fake documents and locks without the file service.
+ */
+export interface PollWorkflowAccess {
+  get(
+    project: WorkflowProject,
+    id: string,
+    opts?: { readonly sourceBindingId?: string | null },
+  ): WorkflowDocumentView;
+  exclusive<T>(
+    project: WorkflowProject,
+    run: () => Promise<T>,
+    opts?: { readonly sourceBindingId?: string | null },
+  ): Promise<T>;
+}
+
 export interface PollServiceDeps {
   readonly ports: BrowserPollPorts;
-  readonly workflows: ManagedWorkflowService;
+  readonly workflows: PollWorkflowAccess;
   readonly dataDir: string;
   readonly getProject: (projectId: string) => ProjectView | null | Promise<ProjectView | null>;
+  /**
+   * Registry resolver for source identity. Absent means built-in only:
+   * external selectors are refused instead of guessing a source.
+   */
+  readonly sources?: PollSourceResolverPort | undefined;
   readonly workspaceService?: BrowserWorkspacePort | undefined;
   readonly log?: ((line: string) => void) | undefined;
 }
@@ -65,8 +94,22 @@ type SavedRead =
 
 interface FrozenRevision {
   readonly snapshot: NormalizedWorkflow;
+  readonly snapshotRaw: string;
   readonly bundle: Record<string, unknown>;
   readonly revision: string;
+  /** External frozen bundle metadata; all null for built-in arms. */
+  readonly bundleDigest: string | null;
+  readonly executionRevision: string | null;
+  readonly provenance: PollSourceProvenance | null;
+}
+
+interface ResolvedBinding {
+  readonly resolution: PollSourceResolution;
+  /** Stored trigger key: null for built-in, the stable binding id otherwise. */
+  readonly storedBindingId: string | null;
+  readonly external: boolean;
+  /** Raw caller selector, passed through to the managed-workflow access. */
+  readonly selector: string | null;
 }
 
 /**
@@ -87,14 +130,23 @@ export class PollService {
     return this.#deps.ports.store;
   }
 
-  async status(project: WorkflowProject, workflowId: string): Promise<PollTriggerStatus> {
-    const trigger = this.#store.pollTriggers.trigger(project.id, workflowId);
-    const saved = this.#readSaved(project, workflowId);
+  async status(
+    project: WorkflowProject,
+    workflowId: string,
+    opts?: PollOperationOptions,
+  ): Promise<PollTriggerStatus> {
+    const resolved = this.#resolveBinding(project, opts?.sourceBindingId);
+    const trigger = this.#store.pollTriggers.trigger(
+      project.id,
+      workflowId,
+      resolved.storedBindingId,
+    );
+    const saved = this.#readSaved(project, workflowId, resolved);
     if (saved.kind === "missing" && trigger === null) {
       throw new DevChestraError("E_NOT_FOUND", `Workflow '${workflowId}' not found.`);
     }
     const supported = saved.kind === "document" && declaresPolling(saved.document.workflow);
-    const base = this.#statusBase(trigger, supported);
+    const base = this.#statusBase(trigger, supported, resolved.storedBindingId);
     if (trigger === null || !trigger.armed) {
       return { ...base, armed: false, state: "off", issues: [] };
     }
@@ -120,7 +172,7 @@ export class PollService {
     }
     let state: PollTriggerState;
     try {
-      const frozen = await this.#frozen(project, workflowId, document);
+      const frozen = await this.#frozen(project, workflowId, document, resolved, false);
       if (frozen.revision !== trigger.armedRevision) state = "stale";
       else if (trigger.lastOutcome === "failed") state = "failing";
       else state = "current";
@@ -148,7 +200,9 @@ export class PollService {
       };
       let status: PollTriggerStatus;
       try {
-        status = await this.status(wp, poller.workflowId);
+        status = await this.status(wp, poller.workflowId, {
+          sourceBindingId: poller.sourceBindingId,
+        });
       } catch {
         status = {
           ...this.#statusBase(poller, false),
@@ -168,8 +222,12 @@ export class PollService {
         kind: "polling",
         projectId: project.id,
         projectName: project.name,
+        sourceBindingId: poller.sourceBindingId,
         workflowId: poller.workflowId,
         workflowName,
+        armedRevision: status.armedRevision,
+        bundleDigest: status.bundleDigest ?? null,
+        executionRevision: status.executionRevision ?? null,
         probeType,
         state: status.state,
         intervalSeconds: status.intervalSeconds,
@@ -194,44 +252,103 @@ export class PollService {
     project: WorkflowProject,
     workflowId: string,
     intervalSeconds: number,
+    opts?: PollOperationOptions,
   ): Promise<PollTriggerStatus> {
-    return this.#deps.workflows.exclusive(project, async () => {
-      const document = this.#requireDocument(project, workflowId);
-      const polling = pollingOf(document.workflow);
-      if (polling === null) throw notSupported();
-      checkInterval(polling.probe.type, intervalSeconds);
-      await this.#requireNewWorktree(this.#projectRoot(project));
-      const frozen = await this.#frozen(project, workflowId, document);
-      const existing = this.#store.pollTriggers.trigger(project.id, workflowId);
-      let pollerId: string;
-      if (existing === null) {
-        pollerId = newPollerId();
-        this.#store.pollTriggers.create({ pollerId, projectId: project.id, workflowId });
-      } else {
-        pollerId = existing.pollerId;
-      }
-      this.#store.pollTriggers.arm(pollerId, {
-        armedRevision: frozen.revision,
-        snapshot: frozen.snapshot,
-        snapshotRaw: document.text,
-        bundle: frozen.bundle,
-        intervalSeconds,
-      });
-      return this.status(project, workflowId);
-    });
+    const resolved = this.#resolveBinding(project, opts?.sourceBindingId);
+    return this.#deps.workflows.exclusive(
+      project,
+      async () => {
+        const document = this.#requireDocument(project, workflowId, resolved);
+        const polling = pollingOf(document.workflow);
+        if (polling === null) throw notSupported();
+        checkInterval(polling.probe.type, intervalSeconds);
+        await this.#requireNewWorktree(this.#projectRoot(project));
+        if (resolved.external && !resolved.resolution.enabled) throw sourceDisabled();
+        const frozen = await this.#frozen(project, workflowId, document, resolved, true);
+        const existing = this.#store.pollTriggers.trigger(
+          project.id,
+          workflowId,
+          resolved.storedBindingId,
+        );
+        let pollerId: string;
+        if (existing === null) {
+          pollerId = newPollerId();
+          this.#store.pollTriggers.create({
+            pollerId,
+            projectId: project.id,
+            workflowId,
+            sourceBindingId: resolved.storedBindingId,
+          });
+        } else {
+          pollerId = existing.pollerId;
+        }
+        const previousDigest =
+          existing === null
+            ? null
+            : (this.#store.pollTriggers.runtimeFor(pollerId)?.bundleDigest ?? null);
+        this.#retainForArm(frozen, pollerId);
+        try {
+          this.#store.pollTriggers.arm(pollerId, {
+            armedRevision: frozen.revision,
+            snapshot: frozen.snapshot,
+            snapshotRaw: frozen.snapshotRaw,
+            bundle: frozen.bundle,
+            intervalSeconds,
+            bundleDigest: frozen.bundleDigest,
+            executionRevision: frozen.executionRevision,
+            provenance: frozen.provenance === null ? null : { ...frozen.provenance },
+          });
+        } catch (error) {
+          this.#releaseQuietly(frozen.bundleDigest, pollerId);
+          throw error;
+        }
+        if (previousDigest !== null && previousDigest !== frozen.bundleDigest) {
+          this.#releaseQuietly(previousDigest, pollerId);
+        }
+        return this.status(project, workflowId, opts);
+      },
+      resolved.selector === null ? undefined : { sourceBindingId: resolved.selector },
+    );
   }
 
   /** Disarms the trigger. Idempotent: a workflow with no trigger reports `off`. */
-  async disarm(project: WorkflowProject, workflowId: string): Promise<PollTriggerStatus> {
-    const trigger = this.#store.pollTriggers.trigger(project.id, workflowId);
+  async disarm(
+    project: WorkflowProject,
+    workflowId: string,
+    opts?: PollOperationOptions,
+  ): Promise<PollTriggerStatus> {
+    const resolved = this.#resolveBinding(project, opts?.sourceBindingId);
+    const trigger = this.#store.pollTriggers.trigger(
+      project.id,
+      workflowId,
+      resolved.storedBindingId,
+    );
     if (trigger?.armed === true) this.#store.pollTriggers.disarm(trigger.pollerId);
-    return this.status(project, workflowId);
+    return this.status(project, workflowId, opts);
   }
 
-  /** Re-freezes an armed trigger from the saved files. Keeps the old revision on failure. */
-  async refresh(project: WorkflowProject, workflowId: string): Promise<PollTriggerStatus> {
-    await this.#deps.workflows.exclusive(project, () => this.#refreshArmed(project, workflowId));
-    return this.status(project, workflowId);
+  /**
+   * Re-freezes an armed trigger from the saved files (for external sources:
+   * the full bundle, so script-only edits land here and only here). Keeps the
+   * old revision on failure.
+   */
+  async refresh(
+    project: WorkflowProject,
+    workflowId: string,
+    opts?: PollOperationOptions,
+  ): Promise<PollTriggerStatus> {
+    const resolved = this.#resolveBinding(project, opts?.sourceBindingId);
+    await this.#deps.workflows.exclusive(
+      project,
+      () => this.#refreshArmed(project, workflowId, resolved),
+      resolved.selector === null ? undefined : { sourceBindingId: resolved.selector },
+    );
+    return this.status(project, workflowId, opts);
+  }
+
+  /** Disarms every poller of one binding. Detach wiring calls this. */
+  disarmForBinding(projectId: string, sourceBindingId?: string | null): void {
+    this.#store.pollTriggers.disarmForBinding(projectId, sourceBindingId);
   }
 
   /**
@@ -239,25 +356,45 @@ export class PollService {
    * workflow run and never writes a dedupe claim, and it counts toward neither
    * the failure streak nor `lastTickAt`.
    */
-  async probeNow(project: WorkflowProject, workflowId: string): Promise<PollProbeResult> {
+  async probeNow(
+    project: WorkflowProject,
+    workflowId: string,
+    opts?: PollOperationOptions,
+  ): Promise<PollProbeResult> {
     const began = Date.now();
     const finish = (result: Omit<PollProbeResult, "durationMs">): PollProbeResult => ({
       ...result,
       durationMs: Date.now() - began,
     });
-    const document = this.#requireDocument(project, workflowId);
+    const sel = this.#resolveBinding(project, opts?.sourceBindingId);
+    const document = this.#requireDocument(project, workflowId, sel);
     const polling = pollingOf(document.workflow);
     if (polling === null) throw notSupported();
-    const normalized = normalizeWorkflow(document.workflow);
-    if (!normalized.ok) {
-      throw invalidWorkflow([
-        {
-          code: devchestraErrorCode(normalized.error) ?? VALIDATION_CODE,
-          message: normalized.error.message,
-        },
-      ]);
+    // External probes run the staged bundle snapshot (prompts/assets frozen),
+    // never a live-checkout normalization. Built-in keeps the saved-file path.
+    let snapshot: NormalizedWorkflow;
+    let provenance: PollSourceProvenance | null = null;
+    if (sel.external) {
+      if (!sel.resolution.enabled) throw sourceDisabled();
+      // An on-demand probe against the saved workflow stages and publishes its
+      // own immutable bundle; the probe run materializes that digest, never
+      // the live checkout. Armed scheduler ticks use the armed row's digest.
+      const frozen = await this.#frozen(project, workflowId, document, sel, true);
+      snapshot = frozen.snapshot;
+      provenance = frozen.provenance;
+    } else {
+      const normalized = normalizeWorkflow(document.workflow);
+      if (!normalized.ok) {
+        throw invalidWorkflow([
+          {
+            code: devchestraErrorCode(normalized.error) ?? VALIDATION_CODE,
+            message: normalized.error.message,
+          },
+        ]);
+      }
+      snapshot = normalized.value;
     }
-    const start = startOfSnapshot(normalized.value);
+    const start = startOfSnapshot(snapshot);
     if (start === null || start.polling === undefined) throw notSupported();
     const probe = start.polling.probe;
     const timeoutMs = Math.min(pollProbeTimeoutMin(probe) * 60_000, PROBE_NOW_TIMEOUT_MS);
@@ -266,7 +403,13 @@ export class PollService {
       const outcome = await this.#deps.ports.runs.probe({
         projectId: project.id,
         workflowId,
-        snapshot: normalized.value,
+        snapshot,
+        ...(provenance === null
+          ? {}
+          : {
+              sourceBindingId: provenance.sourceBindingId,
+              sourceProvenance: provenance,
+            }),
         probe,
         workspace: start.polling.workspace ?? "project",
         timeoutMs,
@@ -306,7 +449,13 @@ export class PollService {
       outcome: "found",
       params: resolved.value.params as PollProbeResult["params"],
       dedupeKey: key,
-      wouldSkipAsDuplicate: this.#wouldSkip(project.id, workflowId, start, key),
+      wouldSkipAsDuplicate: this.#wouldSkip(
+        project.id,
+        workflowId,
+        start,
+        key,
+        sel.storedBindingId,
+      ),
       error: null,
     });
   }
@@ -315,13 +464,26 @@ export class PollService {
    * Best-effort refresh after a successful save of the root workflow. A failure is
    * recorded on the trigger and never reaches the save response.
    */
-  async afterSave(project: WorkflowProject, workflowId: string): Promise<void> {
+  async afterSave(
+    project: WorkflowProject,
+    workflowId: string,
+    sourceBindingId?: string | null,
+  ): Promise<void> {
     try {
-      await this.#deps.workflows.exclusive(project, async () => {
-        const trigger = this.#store.pollTriggers.trigger(project.id, workflowId);
-        if (trigger?.armed !== true) return;
-        await this.#refreshArmed(project, workflowId);
-      });
+      const resolved = this.#resolveBinding(project, sourceBindingId);
+      await this.#deps.workflows.exclusive(
+        project,
+        async () => {
+          const trigger = this.#store.pollTriggers.trigger(
+            project.id,
+            workflowId,
+            resolved.storedBindingId,
+          );
+          if (trigger?.armed !== true) return;
+          await this.#refreshArmed(project, workflowId, resolved);
+        },
+        resolved.selector === null ? undefined : { sourceBindingId: resolved.selector },
+      );
     } catch {
       this.#log(`polling refresh after save did not complete for workflow ${workflowId}`);
     }
@@ -332,9 +494,18 @@ export class PollService {
    * The poller row goes too, so its dedupe claims stop applying and a recreated
    * workflow gets a fresh poller.
    */
-  afterDelete(project: WorkflowProject, workflowId: string): void {
-    const trigger = this.#store.pollTriggers.trigger(project.id, workflowId);
-    if (trigger !== null) this.#store.pollTriggers.remove(trigger.pollerId);
+  afterDelete(project: WorkflowProject, workflowId: string, sourceBindingId?: string | null): void {
+    const resolved = this.#resolveBinding(project, sourceBindingId);
+    const trigger = this.#store.pollTriggers.trigger(
+      project.id,
+      workflowId,
+      resolved.storedBindingId,
+    );
+    if (trigger !== null) {
+      const digest = this.#store.pollTriggers.runtimeFor(trigger.pollerId)?.bundleDigest ?? null;
+      this.#store.pollTriggers.remove(trigger.pollerId);
+      this.#releaseQuietly(digest, trigger.pollerId);
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -348,9 +519,13 @@ export class PollService {
   #statusBase(
     trigger: PollTriggerRecord | null,
     supported: boolean,
+    bindingId?: string | null,
   ): Omit<PollTriggerStatus, "armed" | "state" | "issues"> {
     return {
       supported,
+      sourceBindingId: trigger?.sourceBindingId ?? bindingId ?? null,
+      bundleDigest: trigger?.bundleDigest ?? null,
+      executionRevision: trigger?.executionRevision ?? null,
       intervalSeconds: trigger?.intervalSeconds ?? null,
       armedRevision: trigger?.armedRevision ?? null,
       armedAt: trigger?.armedAt ?? null,
@@ -370,16 +545,24 @@ export class PollService {
     workflowId: string,
     start: NormalizedStartNode,
     key: string,
+    storedBindingId?: string | null,
   ): boolean {
     if (start.polling?.dedupe === false) return false;
-    const trigger = this.#store.pollTriggers.trigger(projectId, workflowId);
+    const trigger = this.#store.pollTriggers.trigger(projectId, workflowId, storedBindingId);
     if (trigger === null) return false;
     return this.#store.pollTriggers.dedupeRunFor(trigger.pollerId, key) !== null;
   }
 
-  #readSaved(project: WorkflowProject, workflowId: string): SavedRead {
+  #readSaved(project: WorkflowProject, workflowId: string, resolved: ResolvedBinding): SavedRead {
     try {
-      return { kind: "document", document: this.#deps.workflows.get(project, workflowId) };
+      return {
+        kind: "document",
+        document: this.#deps.workflows.get(
+          project,
+          workflowId,
+          resolved.selector === null ? undefined : { sourceBindingId: resolved.selector },
+        ),
+      };
     } catch (error) {
       const code = devchestraErrorCode(error);
       if (code === null) throw error;
@@ -393,8 +576,12 @@ export class PollService {
     }
   }
 
-  #requireDocument(project: WorkflowProject, workflowId: string): WorkflowDocumentView {
-    const saved = this.#readSaved(project, workflowId);
+  #requireDocument(
+    project: WorkflowProject,
+    workflowId: string,
+    resolved: ResolvedBinding,
+  ): WorkflowDocumentView {
+    const saved = this.#readSaved(project, workflowId, resolved);
     if (saved.kind === "missing") {
       throw new DevChestraError("E_NOT_FOUND", `Workflow '${workflowId}' not found.`);
     }
@@ -434,12 +621,23 @@ export class PollService {
   /**
    * The transitive freeze a real run would perform: the saved root plus every child
    * the engine's walk reaches. The revision covers both, so a child change is seen.
+   *
+   * Built-in sources keep the definition-only freeze. External sources go
+   * through the shared bundle service (`prepareArmed`): root + children are
+   * staged from declared assets (scripts/prompts included), and the revision
+   * additionally hashes the bundle digest and execution revision, so a
+   * script-only edit changes a refreshed revision but never an armed one.
    */
   async #frozen(
     project: WorkflowProject,
     workflowId: string,
     document: WorkflowDocumentView,
+    resolved: ResolvedBinding,
+    publish: boolean,
   ): Promise<FrozenRevision> {
+    if (resolved.external) {
+      return this.#frozenExternal(project, workflowId, resolved, publish);
+    }
     const prompts = [...workflowNodes(document.workflow.graph)].filter(
       (node) => node.type === "agent" && node.promptFile !== undefined,
     );
@@ -462,48 +660,224 @@ export class PollService {
     const snapshot = normalized.value;
     let bundle: Record<string, unknown>;
     try {
-      bundle = await this.#deps.ports.freeze.freeze(project.id, workflowId, snapshot);
+      bundle = await this.#deps.ports.freeze.freeze(project.id, workflowId, snapshot, {
+        sourceBindingId: resolved.selector,
+      });
     } catch (error) {
       const code = devchestraErrorCode(error);
       if (code === null) throw error;
       throw invalidWorkflow([{ code, message: messageOf(error) }]);
     }
     const revision = hashJson({ snapshot, bundle });
-    return { snapshot, bundle, revision };
+    return {
+      snapshot,
+      snapshotRaw: document.text,
+      bundle,
+      revision,
+      bundleDigest: null,
+      executionRevision: null,
+      provenance: null,
+    };
   }
 
-  /** Caller holds the project's workflow lock. */
-  async #refreshArmed(project: WorkflowProject, workflowId: string): Promise<void> {
-    const trigger = this.#store.pollTriggers.trigger(project.id, workflowId);
+  async #frozenExternal(
+    project: WorkflowProject,
+    workflowId: string,
+    resolved: ResolvedBinding,
+    publish: boolean,
+  ): Promise<FrozenRevision> {
+    const prepare = this.#deps.ports.freeze.prepareArmed;
+    if (prepare === undefined) {
+      throw new DevChestraError(
+        "E_NOT_SUPPORTED",
+        "Polling triggers for external workflow sources are not available on this server.",
+        { reason: "external_source_unsupported" },
+      );
+    }
+    if (publish && this.#deps.ports.bundles === undefined) {
+      // Without retention bookkeeping the canonical bundle could be garbage
+      // collected under an armed poller; refuse instead of arming weakly.
+      throw new DevChestraError(
+        "E_NOT_SUPPORTED",
+        "External-source polling triggers need bundle retention, which this server is not configured with.",
+        { reason: "external_source_unsupported" },
+      );
+    }
+    const bindingId = resolved.resolution.bindingId;
+    if (bindingId === null) {
+      throw new DevChestraError(
+        "E_CONFLICT",
+        "The external workflow source binding could not be resolved.",
+        { reason: "binding_unresolved" },
+      );
+    }
+    let prepared: Awaited<ReturnType<typeof prepare>>;
+    try {
+      prepared = await prepare({
+        projectId: project.id,
+        projectKind: project.kind,
+        workflowId,
+        sourceBindingId: bindingId,
+        sourceId: resolved.resolution.sourceId,
+        alias: resolved.resolution.alias,
+        sourceRoot: resolved.resolution.root,
+        publish,
+      });
+    } catch (error) {
+      const code = devchestraErrorCode(error);
+      if (code === null) throw error;
+      throw invalidWorkflow([{ code, message: messageOf(error) }]);
+    }
+    const provenance = prepared.provenance;
+    const consistent =
+      prepared.bundleDigest !== "" &&
+      prepared.executionRevision !== "" &&
+      provenance.sourceBindingId === bindingId &&
+      provenance.workflowId === workflowId &&
+      provenance.bundleDigest === prepared.bundleDigest &&
+      provenance.executionRevision === prepared.executionRevision &&
+      prepared.snapshot.id === workflowId;
+    if (!consistent) {
+      throw new DevChestraError(
+        "E_INTERNAL",
+        "The bundle service returned incomplete frozen metadata for the external workflow; the trigger was not armed.",
+        { reason: "bundle_metadata_incomplete" },
+      );
+    }
+    const revision = hashJson({
+      snapshot: prepared.snapshot,
+      bundle: prepared.bundle,
+      bundleDigest: prepared.bundleDigest,
+      executionRevision: prepared.executionRevision,
+    });
+    return {
+      snapshot: prepared.snapshot,
+      snapshotRaw: prepared.snapshotRaw,
+      bundle: prepared.bundle,
+      revision,
+      bundleDigest: prepared.bundleDigest,
+      executionRevision: prepared.executionRevision,
+      provenance,
+    };
+  }
+
+  /** Caller holds the source's workflow lock. */
+  async #refreshArmed(
+    project: WorkflowProject,
+    workflowId: string,
+    resolved: ResolvedBinding,
+  ): Promise<void> {
+    const trigger = this.#store.pollTriggers.trigger(
+      project.id,
+      workflowId,
+      resolved.storedBindingId,
+    );
     if (trigger === null || !trigger.armed || trigger.armedRevision === null) throw notArmed();
-    let document: WorkflowDocumentView;
     let frozen: FrozenRevision;
     try {
-      document = this.#requireDocument(project, workflowId);
+      const document = this.#requireDocument(project, workflowId, resolved);
       if (pollingOf(document.workflow) === null) throw notSupported();
-      frozen = await this.#frozen(project, workflowId, document);
+      if (resolved.external && !resolved.resolution.enabled) throw sourceDisabled();
+      frozen = await this.#frozen(project, workflowId, document, resolved, true);
     } catch (error) {
       this.#store.pollTriggers.setRefreshError(trigger.pollerId, refreshFailureMessage(error));
       throw error;
     }
-    const replaced = this.#store.pollTriggers.replaceRevision(
-      trigger.pollerId,
-      trigger.armedRevision,
-      {
+    const previousDigest =
+      this.#store.pollTriggers.runtimeFor(trigger.pollerId)?.bundleDigest ?? null;
+    this.#retainForArm(frozen, trigger.pollerId);
+    let replaced: boolean;
+    try {
+      replaced = this.#store.pollTriggers.replaceRevision(trigger.pollerId, trigger.armedRevision, {
         armedRevision: frozen.revision,
         snapshot: frozen.snapshot,
-        snapshotRaw: document.text,
+        snapshotRaw: frozen.snapshotRaw,
         bundle: frozen.bundle,
         intervalSeconds: trigger.intervalSeconds ?? 60,
-      },
-    );
+        bundleDigest: frozen.bundleDigest,
+        executionRevision: frozen.executionRevision,
+        provenance: frozen.provenance === null ? null : { ...frozen.provenance },
+      });
+    } catch (error) {
+      if (previousDigest !== frozen.bundleDigest) {
+        this.#releaseQuietly(frozen.bundleDigest, trigger.pollerId);
+      }
+      throw error;
+    }
     if (!replaced) {
-      const current = this.#store.pollTriggers.trigger(project.id, workflowId);
+      if (previousDigest !== frozen.bundleDigest) {
+        this.#releaseQuietly(frozen.bundleDigest, trigger.pollerId);
+      }
+      const current = this.#store.pollTriggers.trigger(
+        project.id,
+        workflowId,
+        resolved.storedBindingId,
+      );
       throw new DevChestraError(
         "E_CONFLICT",
         "The polling trigger changed while it was refreshing. Retry the refresh.",
         { reason: current?.armed === true ? "revision_changed" : "not_armed" },
       );
+    }
+    if (previousDigest !== null && previousDigest !== frozen.bundleDigest) {
+      this.#releaseQuietly(previousDigest, trigger.pollerId);
+    }
+  }
+
+  /**
+   * Resolves the caller selector to the stored trigger identity. With a
+   * registry resolver the built-in binding row (any of its ids) normalizes
+   * to the NULL legacy key; without one only bare selectors are built-in and
+   * external selectors are refused.
+   */
+  #resolveBinding(project: WorkflowProject, selector: string | null | undefined): ResolvedBinding {
+    const sel = selector ?? null;
+    const resolver = this.#deps.sources;
+    if (resolver !== undefined) {
+      const resolution = resolver.resolve(project, sel);
+      const external = resolution.kind !== "builtin";
+      return {
+        resolution,
+        storedBindingId: external ? resolution.bindingId : null,
+        external,
+        selector: sel,
+      };
+    }
+    const builtin = sel === null || sel === "" || sel === "builtin";
+    if (!builtin) {
+      throw new DevChestraError(
+        "E_NOT_SUPPORTED",
+        "External workflow sources are not available on this server.",
+        { reason: "external_source_unsupported" },
+      );
+    }
+    return {
+      resolution: {
+        kind: "builtin",
+        bindingId: null,
+        sourceId: null,
+        alias: null,
+        enabled: true,
+        root: project.path,
+        missing: project.missing,
+      },
+      storedBindingId: null,
+      external: false,
+      selector: sel,
+    };
+  }
+
+  #retainForArm(frozen: FrozenRevision, pollerId: string): void {
+    if (frozen.bundleDigest === null) return;
+    this.#deps.ports.bundles?.retain(frozen.bundleDigest, "poll", pollerId);
+  }
+
+  #releaseQuietly(digest: string | null, pollerId: string): void {
+    if (digest === null) return;
+    try {
+      this.#deps.ports.bundles?.release(digest, "poll", pollerId);
+    } catch {
+      this.#log(`poll bundle retention release did not complete for poller ${pollerId}`);
     }
   }
 }
@@ -544,6 +918,14 @@ function notSupported(): DevChestraError {
     "E_CONFLICT",
     "This workflow does not enable polling triggers. Set polling.enabled on its start node and save it.",
     { reason: "not_supported" },
+  );
+}
+
+function sourceDisabled(): DevChestraError {
+  return new DevChestraError(
+    "E_CONFLICT",
+    "The workflow source binding is disabled. Enable it in project settings before using triggers.",
+    { reason: "source_disabled" },
   );
 }
 

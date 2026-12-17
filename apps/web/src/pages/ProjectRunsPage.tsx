@@ -1,9 +1,10 @@
-import type { RunStatus } from "@devchestra/core";
+import { type RunStatus, workflowGroupKey } from "@devchestra/core";
 import { GitCompareArrows, History, PlayCircle } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { classifyError } from "../api/client.js";
 import { useBootstrap, useProjectRuns, useProjectWorkflows } from "../api/hooks.js";
+import { isExternalSource, sourceLabelFor } from "../api/workflowSources.js";
 import { Topbar } from "../shell/Topbar.js";
 import { formatCost, formatTime } from "../ui/format.js";
 import { ProjectHeader } from "../ui/ProjectHeader.js";
@@ -42,8 +43,9 @@ export function ProjectRunsPage() {
   const bootstrap = useBootstrap();
   const status = parseStatus(params.get("status"));
   const workflow = params.get("workflow") ?? undefined;
+  const sourceBindingId = params.get("sourceBindingId") ?? undefined;
   const archived = params.get("archived") === "true";
-  const runsQuery = useProjectRuns(pid, status, workflow, archived);
+  const runsQuery = useProjectRuns(pid, status, workflow, archived, sourceBindingId);
   const managedWorkflows = useProjectWorkflows(
     pid,
     bootstrap.data?.projects.some((project) => project.id === pid && !project.missing) ?? false,
@@ -75,6 +77,20 @@ export function ProjectRunsPage() {
     const next = new URLSearchParams(params);
     if (value === null || value === "" || value === "all") next.delete(key);
     else next.set(key, value);
+    if (key === "workflow" && (value === null || value === "")) next.delete("sourceBindingId");
+    setParams(next, { replace: true });
+  };
+
+  const selectWorkflow = (keyValue: string, entrySource: string | undefined): void => {
+    const next = new URLSearchParams(params);
+    if (keyValue === "") {
+      next.delete("workflow");
+      next.delete("sourceBindingId");
+    } else {
+      next.set("workflow", keyValue);
+      if (entrySource === undefined) next.delete("sourceBindingId");
+      else next.set("sourceBindingId", entrySource);
+    }
     setParams(next, { replace: true });
   };
 
@@ -126,12 +142,47 @@ export function ProjectRunsPage() {
     );
   }
 
-  const workflows = new Map<string, string>();
-  for (const item of managedWorkflows.data?.items ?? []) workflows.set(item.id, item.name);
-  for (const run of runs)
-    if (!workflows.has(run.workflowId))
-      workflows.set(run.workflowId, run.workflowName ?? run.workflowId);
-  if (workflow && !workflows.has(workflow)) workflows.set(workflow, workflow);
+  const workflows = new Map<
+    string,
+    { id: string; name: string; sourceBindingId: string | null; sourceLabel: string | null }
+  >();
+  for (const item of managedWorkflows.data?.items ?? []) {
+    const external = isExternalSource(item);
+    const bindingId = external ? (item.sourceBindingId ?? null) : null;
+    const key = workflowGroupKey({ sourceBindingId: bindingId, workflowId: item.id });
+    workflows.set(key, {
+      id: item.id,
+      name: item.name,
+      sourceBindingId: bindingId,
+      sourceLabel: external ? sourceLabelFor(item) : null,
+    });
+  }
+  for (const run of runs) {
+    const bindingId = run.sourceBindingId ?? null;
+    const key = workflowGroupKey({ sourceBindingId: bindingId, workflowId: run.workflowId });
+    if (!workflows.has(key)) {
+      workflows.set(key, {
+        id: run.workflowId,
+        name: run.workflowName ?? run.workflowId,
+        sourceBindingId: bindingId,
+        sourceLabel: bindingId === null ? null : (run.sourceAlias ?? "External source"),
+      });
+    }
+  }
+  const selectedWorkflowKey = workflow
+    ? workflowGroupKey({
+        sourceBindingId: sourceBindingId ?? null,
+        workflowId: workflow,
+      })
+    : "";
+  if (selectedWorkflowKey !== "" && workflow !== undefined && !workflows.has(selectedWorkflowKey)) {
+    workflows.set(selectedWorkflowKey, {
+      id: workflow,
+      name: workflow,
+      sourceBindingId: sourceBindingId ?? null,
+      sourceLabel: sourceBindingId === undefined ? null : "External source",
+    });
+  }
 
   return (
     <>
@@ -184,7 +235,11 @@ export function ProjectRunsPage() {
               </button>
             ) : null}
             {workflow && !archived ? (
-              <WorkspaceActions projectId={pid} workflowId={workflow} />
+              <WorkspaceActions
+                projectId={pid}
+                workflowId={workflow}
+                sourceBindingId={sourceBindingId ?? null}
+              />
             ) : null}
           </div>
           <div className="row wrap filters" style={{ marginTop: 16 }}>
@@ -206,15 +261,18 @@ export function ProjectRunsPage() {
               <span className="faint">Workflow</span>
               <select
                 className="input"
-                style={{ width: 240 }}
-                value={workflow ?? ""}
+                style={{ width: 280 }}
+                value={selectedWorkflowKey}
                 aria-label="Filter by workflow"
-                onChange={(event) => update("workflow", event.target.value || null)}
+                onChange={(event) => {
+                  const entry = workflows.get(event.target.value);
+                  selectWorkflow(entry?.id ?? "", entry?.sourceBindingId ?? undefined);
+                }}
               >
                 <option value="">All workflows</option>
-                {[...workflows].map(([id, name]) => (
-                  <option key={id} value={id}>
-                    {name}
+                {[...workflows].map(([key, entry]) => (
+                  <option key={key} value={key}>
+                    {entry.sourceLabel === null ? entry.name : `${entry.sourceLabel}:${entry.name}`}
                   </option>
                 ))}
               </select>
@@ -222,7 +280,7 @@ export function ProjectRunsPage() {
                 <button
                   type="button"
                   className="btn sm ghost"
-                  onClick={() => update("workflow", null)}
+                  onClick={() => selectWorkflow("", undefined)}
                 >
                   Clear
                 </button>
@@ -291,7 +349,19 @@ export function ProjectRunsPage() {
                             <PlayCircle size={14} aria-hidden="true" />#{run.runNumber}
                           </Link>
                         </td>
-                        <td>{run.workflowName ?? run.workflowId}</td>
+                        <td>
+                          {run.workflowName ?? run.workflowId}
+                          {run.sourceBindingId !== null && run.sourceBindingId !== undefined ? (
+                            <span
+                              className="pill"
+                              style={{ marginLeft: 6 }}
+                              title={run.workflowRelativePath ?? undefined}
+                              data-testid="run-source-label"
+                            >
+                              {run.sourceAlias ?? "External source"}
+                            </span>
+                          ) : null}
+                        </td>
                         <td>
                           <StatusPill status={run.status} />
                         </td>

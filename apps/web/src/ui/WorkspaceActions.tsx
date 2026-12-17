@@ -10,11 +10,14 @@ import { ConfirmDialog } from "../editor/controls/ConfirmDialog.js";
 export function WorkspaceActions({
   projectId,
   workflowId,
+  sourceBindingId,
   run,
   name,
 }: {
   projectId: string;
   workflowId?: string;
+  /** Restrict workflow-run archival to one external source binding. */
+  sourceBindingId?: string | null;
   run?: RunSummary;
   name?: string;
 }) {
@@ -38,7 +41,9 @@ export function WorkspaceActions({
       run
         ? api.setRunArchived(run.id, !restoring)
         : workflowId
-          ? api.archiveWorkflowRuns(projectId, workflowId)
+          ? sourceBindingId === undefined || sourceBindingId === null
+            ? api.archiveWorkflowRuns(projectId, workflowId)
+            : api.archiveWorkflowRuns(projectId, workflowId, { sourceBindingId })
           : api.removeProject(projectId),
     onSuccess: async () => {
       setConfirm(false);

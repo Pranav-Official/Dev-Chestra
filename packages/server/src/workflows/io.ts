@@ -129,25 +129,51 @@ export function managedPaths(
   projectRoot: string,
   options: { create: boolean },
 ): ManagedPaths | null {
-  const root = realpathSync.native(projectRoot);
-  const devchestra = join(root, ".devchestra");
-  const workflows = join(devchestra, "workflows");
-  if (options.create) {
-    ensureManagedDirectory(devchestra, root);
-    ensureManagedDirectory(workflows, root);
-  } else {
-    try {
-      checkedDirectory(devchestra, root);
-      checkedDirectory(workflows, root);
-    } catch (error) {
-      if (error instanceof DevChestraError && error.code === "E_NOT_FOUND") return null;
-      throw error;
+  return sourcePaths(projectRoot, ".devchestra/workflows", options);
+}
+
+/**
+ * Managed paths for any source layout: `relativeDir` is a clean POSIX path
+ * inside the canonical source `root` (e.g. ".devchestra/workflows" for the
+ * built-in source, or a manifest `workflowsDir` for external sources). Every
+ * segment must be a real, contained directory — the same symlink/escape
+ * protections as the built-in layout. Returns null when not creating and any
+ * segment is absent.
+ */
+export function sourcePaths(
+  sourceRoot: string,
+  relativeDir: string,
+  options: { create: boolean },
+): ManagedPaths | null {
+  const root = realpathSync.native(sourceRoot);
+  const segments = relativeDir.split("/").filter((segment) => segment.length > 0);
+  if (
+    segments.length === 0 ||
+    segments.some((segment) => segment === "." || segment === "..") ||
+    relativeDir.includes("\\") ||
+    relativeDir.includes("\0") ||
+    isAbsolute(relativeDir)
+  ) {
+    throw new DevChestraError("E_VALIDATION", "Workflows directory must be a clean relative path.");
+  }
+  let current = root;
+  for (const segment of segments) {
+    current = join(current, segment);
+    if (options.create) {
+      ensureManagedDirectory(current, root);
+    } else {
+      try {
+        checkedDirectory(current, root);
+      } catch (error) {
+        if (error instanceof DevChestraError && error.code === "E_NOT_FOUND") return null;
+        throw error;
+      }
     }
   }
   return {
     root,
-    workflows,
-    relativeWorkflows: ".devchestra/workflows",
+    workflows: current,
+    relativeWorkflows: segments.join("/"),
   };
 }
 
@@ -464,4 +490,58 @@ export function deleteManagedFile(paths: ManagedPaths, id: string, expectedEtag:
 
 export function isManagedWorkflowId(value: string): boolean {
   return WORKFLOW_ID_PATTERN.test(value);
+}
+
+/**
+ * Read one prompt asset from an external source root. The path is
+ * source-root-relative and clean (no absolute, backslash, "." or ".."
+ * segments); every directory segment and the file itself must be real
+ * (non-symlink) entries contained in the root. Bounded by the workflow
+ * file size cap.
+ */
+export function readSourcePromptFile(sourceRoot: string, relativePath: string): string {
+  const root = realpathSync.native(sourceRoot);
+  if (
+    typeof relativePath !== "string" ||
+    relativePath.length === 0 ||
+    relativePath.length > 1024 ||
+    relativePath.includes("\0") ||
+    relativePath.includes("\\") ||
+    isAbsolute(relativePath)
+  ) {
+    throw new DevChestraError("E_VALIDATION", "Prompt file must be a clean relative path.");
+  }
+  const segments = relativePath.split("/");
+  if (segments.some((segment) => segment.length === 0 || segment === "." || segment === "..")) {
+    throw new DevChestraError(
+      "E_FORBIDDEN_PATH",
+      "Prompt file path must not contain empty, '.' or '..' segments.",
+    );
+  }
+  let current = root;
+  for (const [index, segment] of segments.entries()) {
+    current = join(current, segment);
+    let stat: Stats;
+    try {
+      stat = lstatSync(current);
+    } catch {
+      throw new DevChestraError(
+        "E_NOT_FOUND",
+        `Prompt file '${relativePath}' was not found in the source.`,
+      );
+    }
+    if (stat.isSymbolicLink()) {
+      throw forbidden("Prompt file paths must not contain symlinks.");
+    }
+    if (index < segments.length - 1) {
+      if (!stat.isDirectory()) throw forbidden("Prompt file path escapes the source directory.");
+    } else if (!stat.isFile() || stat.nlink > 1) {
+      throw forbidden("Prompt file must be a regular, unlinked file.");
+    }
+  }
+  if (!within(root, realpathSync.native(current))) {
+    throw forbidden("Prompt file escapes the source root.");
+  }
+  const bytes = readFileCapped(current, MAX_WORKFLOW_BYTES, "Prompt file");
+  return bytes.toString("utf8");
 }

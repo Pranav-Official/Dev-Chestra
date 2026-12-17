@@ -13,7 +13,14 @@ import {
 } from "@xyflow/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import "@xyflow/react/dist/style.css";
-import { deriveRouting, isTerminalRunStatus, type RunView } from "@devchestra/core";
+import {
+  deriveRouting,
+  isTerminalRunStatus,
+  loopTerminalOutcome,
+  type RoutingGraph,
+  type RoutingGraphNode,
+  type RunView,
+} from "@devchestra/core";
 import { type DecisionMode, type DecisionNode, decisionHandles } from "@devchestra/schema";
 import {
   Bot,
@@ -74,22 +81,13 @@ export interface WorkflowSnapshot {
  * execution projection; a decision object mode is not a routing-graph mode
  * string, so only routing-relevant fields are forwarded.
  */
-export function toRoutingGraph(snapshot: WorkflowSnapshot): {
-  nodes: {
-    id: string;
-    type: string;
-    branches?: { id: string }[];
-    mode?: string;
-    inputs?: string[];
-  }[];
-  edges: { id: string; from: string; to: string }[];
-} {
+export function toRoutingGraph(snapshot: WorkflowSnapshot): RoutingGraph {
   return {
     nodes: snapshot.graph.nodes.map((node) => ({
       id: node.id,
-      type: node.type,
+      type: node.type as RoutingGraphNode["type"],
       ...(node.branches === undefined ? {} : { branches: node.branches }),
-      ...(typeof node.mode === "string" ? { mode: node.mode } : {}),
+      ...(node.mode === "first" || node.mode === "all" ? { mode: node.mode } : {}),
       ...(Array.isArray(node.inputs) ? { inputs: node.inputs } : {}),
     })),
     edges: snapshot.graph.edges,
@@ -100,6 +98,7 @@ interface NodeData extends Record<string, unknown> {
   name: string;
   kind: string;
   subtitle: string;
+  loopOutcome: "condition_met" | "iteration_limit" | null;
   /** Agent nodes only: the provider icon and short model replace the text subtitle. */
   cli?: string;
   model?: string;
@@ -282,6 +281,11 @@ function WorkflowNode({ data }: NodeProps<Node<NodeData>>) {
                 <span>{shortModel(data.model)}</span>
               </span>
             </>
+          )}
+          {data.loopOutcome === null ? null : (
+            <span data-testid={`run-loop-outcome-${String(data.id)}`}>
+              {data.loopOutcome === "iteration_limit" ? " · exhausted" : " · success"}
+            </span>
           )}
         </span>
       </div>
@@ -514,6 +518,7 @@ export function RunCanvas({
           id: node.id,
           name: node.name,
           kind: node.type,
+          loopOutcome: node.type === "loop" ? loopTerminalOutcome(exec?.loop) : null,
           ...(node.cli === undefined ? {} : { cli: node.cli }),
           ...(node.model === undefined ? {} : { model: node.model }),
           subtitle:

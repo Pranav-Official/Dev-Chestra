@@ -81,6 +81,7 @@ export async function startServer(options: StartServerOptions): Promise<OwnedSer
     options.cli,
     "start",
     "--foreground",
+    "--secure",
     "--data-dir",
     options.dataDir,
     "--port",

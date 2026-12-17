@@ -15,9 +15,15 @@ export const queryKeys = {
   groups: (projectId: string) => ["workflow-groups", projectId] as const,
   workflows: (projectId: string) => ["workflows", projectId] as const,
   sidebarWorkflows: (projectId: string) => ["workflows", projectId, "sidebar"] as const,
-  workflow: (projectId: string, workflowId: string) => ["workflow", projectId, workflowId] as const,
+  workflow: (projectId: string, workflowId: string, sourceBindingId?: string) =>
+    sourceBindingId === undefined
+      ? (["workflow", projectId, workflowId] as const)
+      : (["workflow", projectId, sourceBindingId, workflowId] as const),
   approvals: ["approvals"] as const,
   armedTriggers: ["triggers", "armed"] as const,
+  workflowSources: ["workflow-sources"] as const,
+  projectWorkflowSources: (projectId: string) =>
+    ["workflow-sources", "project", projectId] as const,
   providers: ["providers"] as const,
   providerStatuses: ["providerStatuses"] as const,
 };
@@ -37,6 +43,67 @@ export async function listAllWorkflows(projectId: string, signal: AbortSignal) {
   return { items, nextCursor: null };
 }
 
+async function listAllWorkflowsForBinding(
+  projectId: string,
+  sourceBindingId: string | undefined,
+  signal: AbortSignal,
+) {
+  if (sourceBindingId === undefined) return listAllWorkflows(projectId, signal);
+  const items: import("@devchestra/api").WorkflowListItem[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await workflowApi.list(
+      projectId,
+      { limit: 200, ...(cursor === undefined ? {} : { cursor }) },
+      { signal, sourceBindingId },
+    );
+    items.push(...page.items);
+    cursor = page.nextCursor ?? undefined;
+  } while (cursor !== undefined);
+  return { items, nextCursor: null };
+}
+
+/**
+ * Every workflow visible to a project across its active source bindings.
+ * When the source registry is unavailable (older servers, test harnesses)
+ * this falls back to the built-in project source without changing behavior.
+ */
+export async function listAllProjectWorkflows(projectId: string, signal: AbortSignal) {
+  let bindings: import("@devchestra/api").ProjectWorkflowSourceView[] | null = null;
+  try {
+    bindings = (await api.listProjectWorkflowSources(projectId, { signal })).items;
+  } catch {
+    bindings = null;
+  }
+  if (bindings === null || bindings.length === 0) {
+    return listAllWorkflows(projectId, signal);
+  }
+  const pages = await Promise.all(
+    bindings.map(async (binding) => {
+      const sourceBindingId = binding.kind === "builtin" ? undefined : binding.bindingId;
+      try {
+        const page = await listAllWorkflowsForBinding(projectId, sourceBindingId, signal);
+        if (binding.kind === "builtin") return page;
+        return {
+          items: page.items.map((item) => ({
+            ...item,
+            sourceBindingId: item.sourceBindingId ?? binding.bindingId,
+            workflowSourceId: item.workflowSourceId ?? binding.sourceId,
+            sourceAlias: item.sourceAlias ?? binding.alias,
+            sourceKind: item.sourceKind ?? binding.kind,
+            editMode: item.editMode ?? binding.editMode,
+          })),
+          nextCursor: null,
+        };
+      } catch (error) {
+        if (binding.kind === "builtin") throw error;
+        return { items: [], nextCursor: null };
+      }
+    }),
+  );
+  return { items: pages.flatMap((page) => page.items), nextCursor: null };
+}
+
 export function useWorkflowGroups(projectId: string, enabled = true) {
   return useQuery({
     queryKey: queryKeys.groups(projectId),
@@ -50,7 +117,7 @@ export function useWorkflowGroups(projectId: string, enabled = true) {
 export function useProjectWorkflows(projectId: string, enabled = true) {
   return useQuery({
     queryKey: queryKeys.workflows(projectId),
-    queryFn: ({ signal }) => listAllWorkflows(projectId, signal),
+    queryFn: ({ signal }) => listAllProjectWorkflows(projectId, signal),
     enabled: enabled && projectId !== "",
     staleTime: 5_000,
     retry: (failureCount, error) => {
@@ -61,10 +128,17 @@ export function useProjectWorkflows(projectId: string, enabled = true) {
   });
 }
 
-export function useWorkflowDocument(projectId: string, workflowId: string) {
+export function useWorkflowDocument(
+  projectId: string,
+  workflowId: string,
+  sourceBindingId?: string,
+) {
   return useQuery({
-    queryKey: queryKeys.workflow(projectId, workflowId),
-    queryFn: ({ signal }) => workflowApi.get(projectId, workflowId, { signal }),
+    queryKey: queryKeys.workflow(projectId, workflowId, sourceBindingId),
+    queryFn: ({ signal }) =>
+      sourceBindingId === undefined
+        ? workflowApi.get(projectId, workflowId, { signal })
+        : workflowApi.get(projectId, workflowId, { signal, sourceBindingId }),
     enabled: projectId !== "" && workflowId !== "",
     staleTime: Number.POSITIVE_INFINITY,
     gcTime: 0,
@@ -116,9 +190,16 @@ export function useProjectRuns(
   status?: RunStatus,
   workflow?: string,
   archived = false,
+  sourceBindingId?: string,
 ) {
   return useInfiniteQuery({
-    queryKey: [...queryKeys.runsFor(projectId), status ?? "all", workflow ?? "all", archived],
+    queryKey: [
+      ...queryKeys.runsFor(projectId),
+      status ?? "all",
+      workflow ?? "all",
+      archived,
+      sourceBindingId ?? "all",
+    ],
     queryFn: ({ pageParam, signal }) =>
       api.listRuns(
         {
@@ -127,6 +208,7 @@ export function useProjectRuns(
           limit: 50,
           ...(status === undefined ? {} : { status }),
           ...(workflow === undefined ? {} : { workflow }),
+          ...(sourceBindingId === undefined ? {} : { sourceBindingId }),
           ...(pageParam === null ? {} : { cursor: pageParam }),
         },
         { signal },

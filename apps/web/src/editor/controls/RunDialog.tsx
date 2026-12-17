@@ -35,10 +35,20 @@ function newIdempotencyKey(): string {
   return `run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+export interface RunSourceReview {
+  label: string;
+  kind: "builtin" | "local-checkout";
+  relativeFile: string;
+  revision: string;
+  readOnly: boolean;
+}
+
 export function RunDialog({
   open,
   projectId,
   workflowId,
+  workflowSourceBindingId,
+  source,
   file,
   validation,
   onClose,
@@ -48,6 +58,10 @@ export function RunDialog({
   open: boolean;
   projectId: string;
   workflowId: string;
+  /** Explicit external source selector; omitted = built-in project source. */
+  workflowSourceBindingId?: string | undefined;
+  /** Frozen workflow source identity and saved revision shown before start. */
+  source?: RunSourceReview | undefined;
   file: WorkflowFile;
   validation: ValidationReport | null;
   onClose: () => void;
@@ -71,6 +85,7 @@ export function RunDialog({
   const [pending, setPending] = useState(false);
   const [workspace, setWorkspace] = useState<RunWorkspaceSelection>({ mode: "project" });
   const [workspaceNotice, setWorkspaceNotice] = useState<string | null>(null);
+  const [reviewRevision, setReviewRevision] = useState<string | null>(source?.revision ?? null);
   const workspaces = useProjectWorkspaces(projectId, open);
   const keyRef = useRef<string | null>(null);
   const pendingRef = useRef(false);
@@ -86,9 +101,10 @@ export function RunDialog({
     setPending(false);
     setWorkspace({ mode: "project" });
     setWorkspaceNotice(null);
+    setReviewRevision(source?.revision ?? null);
     pendingRef.current = false;
     keyRef.current = newIdempotencyKey();
-  }, [open, params]);
+  }, [open, params, source?.revision]);
 
   useEffect(() => {
     const data = workspaces.data;
@@ -193,13 +209,16 @@ export function RunDialog({
         pendingRef.current = false;
         return;
       }
+      setReviewRevision(prepared.etag);
       const key = keyRef.current ?? newIdempotencyKey();
       keyRef.current = key;
       const result = await workflowApi.start(
         projectId,
         workflowId,
         { params: typedParams.params, etag: prepared.etag, workspace },
-        { idempotencyKey: key },
+        workflowSourceBindingId === undefined
+          ? { idempotencyKey: key }
+          : { idempotencyKey: key, sourceBindingId: workflowSourceBindingId },
       );
       onStarted(result.runId);
     } catch (error) {
@@ -421,6 +440,37 @@ export function RunDialog({
               )}
             </div>
           </section>
+          {source === undefined ? null : (
+            <section>
+              <h3>Workflow source</h3>
+              <div data-testid="run-source-review">
+                <dl className="kv">
+                  <dt>Source</dt>
+                  <dd>
+                    {source.label}{" "}
+                    <span className="chip">
+                      {source.kind === "builtin" ? "Project" : "Local checkout"}
+                    </span>
+                    {source.readOnly ? (
+                      <span className="pill amber" style={{ marginLeft: 6 }}>
+                        Read-only
+                      </span>
+                    ) : null}
+                  </dd>
+                  <dt>Workflow file</dt>
+                  <dd className="mono">{source.relativeFile}</dd>
+                  <dt>Saved revision</dt>
+                  <dd className="mono" title={reviewRevision ?? source.revision}>
+                    {reviewRevision ?? source.revision}
+                  </dd>
+                </dl>
+                <p className="muted">
+                  The run freezes this saved workflow, its children and declared support files in an
+                  immutable bundle. Editing the source checkout later does not change this run.
+                </p>
+              </div>
+            </section>
+          )}
           <section>
             <h3>Parameters</h3>
             {params.length === 0 ? (

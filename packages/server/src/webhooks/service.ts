@@ -23,12 +23,15 @@ import type { BrowserWorkspacePort, ProjectView } from "../browser/ports.js";
 import { assertProjectPathAllowed } from "../browser/workflow.js";
 import { validateRunWorkspace } from "../browser/workspaces.js";
 import { DevChestraError, devchestraErrorCode } from "../errors.js";
+import type { WorkflowDocumentView, WorkflowProject } from "../workflows/service.js";
 import type {
-  ManagedWorkflowService,
-  WorkflowDocumentView,
-  WorkflowProject,
-} from "../workflows/service.js";
-import type { BrowserWebhookPorts, WebhookRunDelivery, WebhookRunLaunch } from "./ports.js";
+  BrowserWebhookPorts,
+  TriggerSourceProvenance,
+  TriggerSourceResolution,
+  TriggerSourceResolverPort,
+  WebhookRunDelivery,
+  WebhookRunLaunch,
+} from "./ports.js";
 import {
   digestEquals,
   hmacSha256Hex,
@@ -43,13 +46,41 @@ const NEW_WORKTREE: RunWorkspaceSelection = { mode: "new-worktree" };
 const REFRESH_MESSAGE_MAX = 500;
 const VALIDATION_CODE = "E_VALIDATION";
 
+/** Per-operation source selector: omitted/null/"builtin" selects the built-in source. */
+export interface TriggerOperationOptions {
+  readonly sourceBindingId?: string | null;
+}
+
+/**
+ * The managed-workflow surface the trigger services use. Structurally the
+ * managed service (which gained the trailing source options); kept narrow so
+ * tests can fake documents and locks without the file service.
+ */
+export interface TriggerWorkflowAccess {
+  get(
+    project: WorkflowProject,
+    id: string,
+    opts?: { readonly sourceBindingId?: string | null },
+  ): WorkflowDocumentView;
+  exclusive<T>(
+    project: WorkflowProject,
+    run: () => Promise<T>,
+    opts?: { readonly sourceBindingId?: string | null },
+  ): Promise<T>;
+}
+
 export interface WebhookServiceDeps {
   readonly ports: BrowserWebhookPorts;
-  readonly workflows: ManagedWorkflowService;
+  readonly workflows: TriggerWorkflowAccess;
   readonly dataDir: string;
   readonly getProject: (projectId: string) => ProjectView | null | Promise<ProjectView | null>;
   /** Current status of a run, or null when it is unknown. Used for duplicate responses. */
   readonly getRunStatus: (runId: string) => string | null | Promise<string | null>;
+  /**
+   * Registry resolver for source identity. Absent means built-in only:
+   * external selectors are refused instead of guessing a source.
+   */
+  readonly sources?: TriggerSourceResolverPort | undefined;
   readonly workspaceService?: BrowserWorkspacePort | undefined;
   readonly log?: ((line: string) => void) | undefined;
 }
@@ -84,8 +115,22 @@ type SavedRead =
 
 interface FrozenRevision {
   readonly snapshot: NormalizedWorkflow;
+  readonly snapshotRaw: string;
   readonly bundle: Record<string, unknown>;
   readonly revision: string;
+  /** External frozen bundle metadata; all null for built-in arms. */
+  readonly bundleDigest: string | null;
+  readonly executionRevision: string | null;
+  readonly provenance: TriggerSourceProvenance | null;
+}
+
+interface ResolvedBinding {
+  readonly resolution: TriggerSourceResolution;
+  /** Stored trigger key: null for built-in, the stable binding id otherwise. */
+  readonly storedBindingId: string | null;
+  readonly external: boolean;
+  /** Raw caller selector, passed through to the managed-workflow access. */
+  readonly selector: string | null;
 }
 
 /**
@@ -113,14 +158,16 @@ export class WebhookService {
     project: WorkflowProject,
     workflowId: string,
     origin: string,
+    opts?: TriggerOperationOptions,
   ): Promise<WebhookTriggerStatus> {
-    const trigger = this.#store.webhooks.trigger(project.id, workflowId);
-    const saved = this.#readSaved(project, workflowId);
+    const resolved = this.#resolveBinding(project, opts?.sourceBindingId);
+    const trigger = this.#store.webhooks.trigger(project.id, workflowId, resolved.storedBindingId);
+    const saved = this.#readSaved(project, workflowId, resolved);
     if (saved.kind === "missing" && trigger === null) {
       throw new DevChestraError("E_NOT_FOUND", `Workflow '${workflowId}' not found.`);
     }
     const supported = saved.kind === "document" && declaresWebhook(saved.document.workflow);
-    const base = this.#statusBase(trigger, supported, origin);
+    const base = this.#statusBase(trigger, supported, origin, resolved.storedBindingId);
     if (trigger === null || !trigger.armed) {
       return { ...base, armed: false, state: "off", issues: [] };
     }
@@ -145,7 +192,7 @@ export class WebhookService {
       ]);
     }
     try {
-      const frozen = await this.#frozen(project, workflowId, document);
+      const frozen = await this.#frozen(project, workflowId, document, resolved, false);
       return {
         ...base,
         armed: true,
@@ -178,7 +225,9 @@ export class WebhookService {
       };
       let status: WebhookTriggerStatus;
       try {
-        status = await this.status(wp, trigger.workflowId, origin);
+        status = await this.status(wp, trigger.workflowId, origin, {
+          sourceBindingId: trigger.sourceBindingId,
+        });
       } catch {
         status = {
           ...this.#statusBase(trigger, false, origin),
@@ -198,8 +247,12 @@ export class WebhookService {
         kind: "webhook",
         projectId: project.id,
         projectName: project.name,
+        sourceBindingId: trigger.sourceBindingId,
         workflowId: trigger.workflowId,
         workflowName,
+        armedRevision: status.armedRevision,
+        bundleDigest: status.bundleDigest ?? null,
+        executionRevision: status.executionRevision ?? null,
         hookId: trigger.hookId,
         url: status.url,
         state: status.state,
@@ -216,36 +269,67 @@ export class WebhookService {
     project: WorkflowProject,
     workflowId: string,
     origin: string,
+    opts?: TriggerOperationOptions,
   ): Promise<WebhookTriggerResponse> {
-    return this.#deps.workflows.exclusive(project, async () => {
-      const document = this.#requireDocument(project, workflowId);
-      if (!declaresWebhook(document.workflow)) throw notSupported();
-      await this.#requireNewWorktree(this.#projectRoot(project));
-      const frozen = await this.#frozen(project, workflowId, document);
-      const existing = this.#store.webhooks.trigger(project.id, workflowId);
-      let hookId: string;
-      // The secret is generated and returned once, when the hook is first created.
-      let secret: string | null = null;
-      if (existing === null) {
-        hookId = newHookId();
-        secret = newSigningSecret();
-        this.#store.webhooks.create({
-          hookId,
-          projectId: project.id,
+    const resolved = this.#resolveBinding(project, opts?.sourceBindingId);
+    return this.#deps.workflows.exclusive(
+      project,
+      async () => {
+        const document = this.#requireDocument(project, workflowId, resolved);
+        if (!declaresWebhook(document.workflow)) throw notSupported();
+        await this.#requireNewWorktree(this.#projectRoot(project));
+        if (resolved.external && !resolved.resolution.enabled) throw sourceDisabled();
+        const frozen = await this.#frozen(project, workflowId, document, resolved, true);
+        const existing = this.#store.webhooks.trigger(
+          project.id,
           workflowId,
-          signingSecret: secret,
-        });
-      } else {
-        hookId = existing.hookId;
-      }
-      this.#store.webhooks.arm(hookId, {
-        armedRevision: frozen.revision,
-        snapshot: frozen.snapshot,
-        snapshotRaw: document.text,
-        bundle: frozen.bundle,
-      });
-      return { status: await this.status(project, workflowId, origin), secret };
-    });
+          resolved.storedBindingId,
+        );
+        let hookId: string;
+        // The secret is generated and returned once, when the hook is first created.
+        let secret: string | null = null;
+        if (existing === null) {
+          hookId = newHookId();
+          secret = newSigningSecret();
+          this.#store.webhooks.create({
+            hookId,
+            projectId: project.id,
+            workflowId,
+            sourceBindingId: resolved.storedBindingId,
+            signingSecret: secret,
+          });
+        } else {
+          hookId = existing.hookId;
+        }
+        const previousDigest =
+          existing === null
+            ? null
+            : (this.#store.webhooks.runtimeFor(hookId)?.bundleDigest ?? null);
+        this.#retainForArm(frozen, hookId);
+        try {
+          this.#store.webhooks.arm(hookId, {
+            armedRevision: frozen.revision,
+            snapshot: frozen.snapshot,
+            snapshotRaw: frozen.snapshotRaw,
+            bundle: frozen.bundle,
+            bundleDigest: frozen.bundleDigest,
+            executionRevision: frozen.executionRevision,
+            provenance: frozen.provenance === null ? null : { ...frozen.provenance },
+          });
+        } catch (error) {
+          this.#releaseQuietly(frozen.bundleDigest, hookId);
+          throw error;
+        }
+        if (previousDigest !== null && previousDigest !== frozen.bundleDigest) {
+          this.#releaseQuietly(previousDigest, hookId);
+        }
+        return {
+          status: await this.status(project, workflowId, origin, opts),
+          secret,
+        };
+      },
+      resolved.selector === null ? undefined : { sourceBindingId: resolved.selector },
+    );
   }
 
   /** Disarms the trigger. Idempotent: a workflow with no trigger reports `off`. */
@@ -253,10 +337,12 @@ export class WebhookService {
     project: WorkflowProject,
     workflowId: string,
     origin: string,
+    opts?: TriggerOperationOptions,
   ): Promise<WebhookTriggerStatus> {
-    const trigger = this.#store.webhooks.trigger(project.id, workflowId);
+    const resolved = this.#resolveBinding(project, opts?.sourceBindingId);
+    const trigger = this.#store.webhooks.trigger(project.id, workflowId, resolved.storedBindingId);
     if (trigger?.armed === true) this.#store.webhooks.disarm(trigger.hookId);
-    return this.status(project, workflowId, origin);
+    return this.status(project, workflowId, origin, opts);
   }
 
   /** Replaces the secret. The old secret stops verifying when this returns. */
@@ -264,37 +350,68 @@ export class WebhookService {
     project: WorkflowProject,
     workflowId: string,
     origin: string,
+    opts?: TriggerOperationOptions,
   ): Promise<WebhookTriggerResponse> {
-    const trigger = this.#store.webhooks.trigger(project.id, workflowId);
+    const resolved = this.#resolveBinding(project, opts?.sourceBindingId);
+    const trigger = this.#store.webhooks.trigger(project.id, workflowId, resolved.storedBindingId);
     if (trigger === null) {
       throw new DevChestraError("E_NOT_FOUND", "No webhook trigger exists for this workflow.");
     }
     const secret = newSigningSecret();
     this.#store.webhooks.rotateCredentials(trigger.hookId, secret);
-    return { status: await this.status(project, workflowId, origin), secret };
+    return { status: await this.status(project, workflowId, origin, opts), secret };
   }
 
-  /** Re-freezes an armed trigger from the saved files. Keeps the old revision on failure. */
+  /**
+   * Re-freezes an armed trigger from the saved files (for external sources:
+   * the full bundle, so script-only edits land here and only here). Keeps the
+   * old revision on failure.
+   */
   async refresh(
     project: WorkflowProject,
     workflowId: string,
     origin: string,
+    opts?: TriggerOperationOptions,
   ): Promise<WebhookTriggerStatus> {
-    await this.#deps.workflows.exclusive(project, () => this.#refreshArmed(project, workflowId));
-    return this.status(project, workflowId, origin);
+    const resolved = this.#resolveBinding(project, opts?.sourceBindingId);
+    await this.#deps.workflows.exclusive(
+      project,
+      () => this.#refreshArmed(project, workflowId, resolved),
+      resolved.selector === null ? undefined : { sourceBindingId: resolved.selector },
+    );
+    return this.status(project, workflowId, origin, opts);
+  }
+
+  /** Disarms every webhook trigger of one binding. Detach wiring calls this. */
+  disarmForBinding(projectId: string, sourceBindingId?: string | null): void {
+    this.#store.webhooks.disarmForBinding(projectId, sourceBindingId);
   }
 
   /**
    * Best-effort refresh after a successful save of the root workflow. A failure is
-   * recorded on the trigger and never reaches the save response.
+   * recorded on the trigger and never reaches the save response. The binding is
+   * part of the identity: a built-in save never refreshes an external trigger.
    */
-  async afterSave(project: WorkflowProject, workflowId: string): Promise<void> {
+  async afterSave(
+    project: WorkflowProject,
+    workflowId: string,
+    sourceBindingId?: string | null,
+  ): Promise<void> {
     try {
-      await this.#deps.workflows.exclusive(project, async () => {
-        const trigger = this.#store.webhooks.trigger(project.id, workflowId);
-        if (trigger?.armed !== true) return;
-        await this.#refreshArmed(project, workflowId);
-      });
+      const resolved = this.#resolveBinding(project, sourceBindingId);
+      await this.#deps.workflows.exclusive(
+        project,
+        async () => {
+          const trigger = this.#store.webhooks.trigger(
+            project.id,
+            workflowId,
+            resolved.storedBindingId,
+          );
+          if (trigger?.armed !== true) return;
+          await this.#refreshArmed(project, workflowId, resolved);
+        },
+        resolved.selector === null ? undefined : { sourceBindingId: resolved.selector },
+      );
     } catch {
       this.#log(`webhook refresh after save did not complete for workflow ${workflowId}`);
     }
@@ -304,9 +421,14 @@ export class WebhookService {
    * A deleted workflow must not keep an armed hook running its last revision. The trigger
    * row goes too, so its hook ID and secret stop working and a recreated workflow gets new ones.
    */
-  afterDelete(project: WorkflowProject, workflowId: string): void {
-    const trigger = this.#store.webhooks.trigger(project.id, workflowId);
-    if (trigger !== null) this.#store.webhooks.remove(trigger.hookId);
+  afterDelete(project: WorkflowProject, workflowId: string, sourceBindingId?: string | null): void {
+    const resolved = this.#resolveBinding(project, sourceBindingId);
+    const trigger = this.#store.webhooks.trigger(project.id, workflowId, resolved.storedBindingId);
+    if (trigger !== null) {
+      const digest = this.#store.webhooks.runtimeFor(trigger.hookId)?.bundleDigest ?? null;
+      this.#store.webhooks.remove(trigger.hookId);
+      this.#releaseQuietly(digest, trigger.hookId);
+    }
   }
 
   /**
@@ -334,6 +456,14 @@ export class WebhookService {
     }
     const project = await this.#deps.getProject(runtime.projectId);
     if (project === null) throw missingProject();
+    // External deliveries run the exact armed bundle. A row whose frozen
+    // metadata was lost (or whose binding was detached/disabled after arming,
+    // which disarms it) must never fall back to the live source checkout.
+    const externalProvenance =
+      runtime.sourceBindingId === null ? null : this.#armedProvenance(runtime);
+    if (runtime.sourceBindingId !== null) {
+      this.#requireBindingActive(project, runtime.sourceBindingId);
+    }
     await this.#requireNewWorktree(this.#projectRoot(project));
     const start = startOfSnapshot(runtime.snapshot);
     if (start === null) {
@@ -347,9 +477,16 @@ export class WebhookService {
         { issues: params.errors },
       );
     }
+    // External deliveries mix the armed execution revision into the claim
+    // fingerprint, so the same body can never replay onto a run of a
+    // different frozen bundle.
+    const bodyDigest = sha256Hex(input.rawBody);
     const delivery: WebhookRunDelivery = {
       hookId: runtime.hookId,
-      fingerprint: sha256Hex(input.rawBody),
+      fingerprint:
+        externalProvenance === null
+          ? bodyDigest
+          : sha256Hex(`${externalProvenance.executionRevision}:${bodyDigest}`),
       armedRevision: runtime.armedRevision,
       ...(input.deliveryId === undefined ? {} : { deliveryId: input.deliveryId }),
     };
@@ -363,6 +500,8 @@ export class WebhookService {
         params: params.value as JsonObject,
         workspace: { mode: "new-worktree" },
         workflowDependencies: runtime.bundle,
+        ...(runtime.sourceBindingId === null ? {} : { sourceBindingId: runtime.sourceBindingId }),
+        ...(externalProvenance === null ? {} : { sourceProvenance: externalProvenance }),
         delivery,
       });
     } catch (error) {
@@ -410,10 +549,18 @@ export class WebhookService {
     this.#deps.log?.(line);
   }
 
-  #statusBase(trigger: TriggerRecord | null, supported: boolean, origin: string): StatusBase {
+  #statusBase(
+    trigger: TriggerRecord | null,
+    supported: boolean,
+    origin: string,
+    bindingId?: string | null,
+  ): StatusBase {
     const prefix = this.#store.webhookSettings.get().publicBaseUrl ?? origin;
     return {
       supported,
+      sourceBindingId: trigger?.sourceBindingId ?? bindingId ?? null,
+      bundleDigest: trigger?.bundleDigest ?? null,
+      executionRevision: trigger?.executionRevision ?? null,
       hookId: trigger?.hookId ?? null,
       url: trigger === null ? null : `${prefix}/webhooks/${trigger.hookId}`,
       armedRevision: trigger?.armedRevision ?? null,
@@ -423,9 +570,16 @@ export class WebhookService {
     };
   }
 
-  #readSaved(project: WorkflowProject, workflowId: string): SavedRead {
+  #readSaved(project: WorkflowProject, workflowId: string, resolved: ResolvedBinding): SavedRead {
     try {
-      return { kind: "document", document: this.#deps.workflows.get(project, workflowId) };
+      return {
+        kind: "document",
+        document: this.#deps.workflows.get(
+          project,
+          workflowId,
+          resolved.selector === null ? undefined : { sourceBindingId: resolved.selector },
+        ),
+      };
     } catch (error) {
       const code = devchestraErrorCode(error);
       if (code === null) throw error;
@@ -439,8 +593,12 @@ export class WebhookService {
     }
   }
 
-  #requireDocument(project: WorkflowProject, workflowId: string): WorkflowDocumentView {
-    const saved = this.#readSaved(project, workflowId);
+  #requireDocument(
+    project: WorkflowProject,
+    workflowId: string,
+    resolved: ResolvedBinding,
+  ): WorkflowDocumentView {
+    const saved = this.#readSaved(project, workflowId, resolved);
     if (saved.kind === "missing") {
       throw new DevChestraError("E_NOT_FOUND", `Workflow '${workflowId}' not found.`);
     }
@@ -480,12 +638,23 @@ export class WebhookService {
   /**
    * The transitive freeze a real run would perform: the saved root plus every child
    * the engine's walk reaches. The revision covers both, so a child change is seen.
+   *
+   * Built-in sources keep the definition-only freeze. External sources go
+   * through the shared bundle service (`prepareArmed`): root + children are
+   * staged from declared assets (scripts/prompts included), and the revision
+   * additionally hashes the bundle digest and execution revision, so a
+   * script-only edit changes a refreshed revision but never an armed one.
    */
   async #frozen(
     project: WorkflowProject,
     workflowId: string,
     document: WorkflowDocumentView,
+    resolved: ResolvedBinding,
+    publish: boolean,
   ): Promise<FrozenRevision> {
+    if (resolved.external) {
+      return this.#frozenExternal(project, workflowId, resolved, publish);
+    }
     const prompts = [...workflowNodes(document.workflow.graph)].filter(
       (node) => node.type === "agent" && node.promptFile !== undefined,
     );
@@ -508,43 +677,274 @@ export class WebhookService {
     const snapshot = normalized.value;
     let bundle: Record<string, unknown>;
     try {
-      bundle = await this.#deps.ports.freeze.freeze(project.id, workflowId, snapshot);
+      bundle = await this.#deps.ports.freeze.freeze(project.id, workflowId, snapshot, {
+        sourceBindingId: resolved.selector,
+      });
     } catch (error) {
       const code = devchestraErrorCode(error);
       if (code === null) throw error;
       throw invalidWorkflow([{ code, message: messageOf(error) }]);
     }
     const revision = await hashJson({ snapshot, bundle });
-    return { snapshot, bundle, revision };
+    return {
+      snapshot,
+      snapshotRaw: document.text,
+      bundle,
+      revision,
+      bundleDigest: null,
+      executionRevision: null,
+      provenance: null,
+    };
   }
 
-  /** Caller holds the project's workflow lock. */
-  async #refreshArmed(project: WorkflowProject, workflowId: string): Promise<void> {
-    const trigger = this.#store.webhooks.trigger(project.id, workflowId);
+  async #frozenExternal(
+    project: WorkflowProject,
+    workflowId: string,
+    resolved: ResolvedBinding,
+    publish: boolean,
+  ): Promise<FrozenRevision> {
+    const prepare = this.#deps.ports.freeze.prepareArmed;
+    if (prepare === undefined) {
+      throw new DevChestraError(
+        "E_NOT_SUPPORTED",
+        "Webhook triggers for external workflow sources are not available on this server.",
+        { reason: "external_source_unsupported" },
+      );
+    }
+    if (publish && this.#deps.ports.bundles === undefined) {
+      // Without retention bookkeeping the canonical bundle could be garbage
+      // collected under an armed trigger; refuse instead of arming weakly.
+      throw new DevChestraError(
+        "E_NOT_SUPPORTED",
+        "External-source webhook triggers need bundle retention, which this server is not configured with.",
+        { reason: "external_source_unsupported" },
+      );
+    }
+    const bindingId = resolved.resolution.bindingId;
+    if (bindingId === null) {
+      throw new DevChestraError(
+        "E_CONFLICT",
+        "The external workflow source binding could not be resolved.",
+        { reason: "binding_unresolved" },
+      );
+    }
+    let prepared: Awaited<ReturnType<typeof prepare>>;
+    try {
+      prepared = await prepare({
+        projectId: project.id,
+        projectKind: project.kind,
+        workflowId,
+        sourceBindingId: bindingId,
+        sourceId: resolved.resolution.sourceId,
+        alias: resolved.resolution.alias,
+        sourceRoot: resolved.resolution.root,
+        publish,
+      });
+    } catch (error) {
+      const code = devchestraErrorCode(error);
+      if (code === null) throw error;
+      throw invalidWorkflow([{ code, message: messageOf(error) }]);
+    }
+    const provenance = prepared.provenance;
+    const consistent =
+      prepared.bundleDigest !== "" &&
+      prepared.executionRevision !== "" &&
+      provenance.sourceBindingId === bindingId &&
+      provenance.workflowId === workflowId &&
+      provenance.bundleDigest === prepared.bundleDigest &&
+      provenance.executionRevision === prepared.executionRevision &&
+      prepared.snapshot.id === workflowId;
+    if (!consistent) {
+      throw new DevChestraError(
+        "E_INTERNAL",
+        "The bundle service returned incomplete frozen metadata for the external workflow; the trigger was not armed.",
+        { reason: "bundle_metadata_incomplete" },
+      );
+    }
+    const revision = await hashJson({
+      snapshot: prepared.snapshot,
+      bundle: prepared.bundle,
+      bundleDigest: prepared.bundleDigest,
+      executionRevision: prepared.executionRevision,
+    });
+    return {
+      snapshot: prepared.snapshot,
+      snapshotRaw: prepared.snapshotRaw,
+      bundle: prepared.bundle,
+      revision,
+      bundleDigest: prepared.bundleDigest,
+      executionRevision: prepared.executionRevision,
+      provenance,
+    };
+  }
+
+  /** Caller holds the source's workflow lock. */
+  async #refreshArmed(
+    project: WorkflowProject,
+    workflowId: string,
+    resolved: ResolvedBinding,
+  ): Promise<void> {
+    const trigger = this.#store.webhooks.trigger(project.id, workflowId, resolved.storedBindingId);
     if (trigger === null || !trigger.armed || trigger.armedRevision === null) throw notArmed();
-    let document: WorkflowDocumentView;
     let frozen: FrozenRevision;
     try {
-      document = this.#requireDocument(project, workflowId);
+      const document = this.#requireDocument(project, workflowId, resolved);
       if (!declaresWebhook(document.workflow)) throw notSupported();
-      frozen = await this.#frozen(project, workflowId, document);
+      if (resolved.external && !resolved.resolution.enabled) throw sourceDisabled();
+      frozen = await this.#frozen(project, workflowId, document, resolved, true);
     } catch (error) {
       this.#store.webhooks.setRefreshError(trigger.hookId, refreshFailureMessage(error));
       throw error;
     }
-    const replaced = this.#store.webhooks.replaceRevision(trigger.hookId, trigger.armedRevision, {
-      armedRevision: frozen.revision,
-      snapshot: frozen.snapshot,
-      snapshotRaw: document.text,
-      bundle: frozen.bundle,
-    });
+    const previousDigest = this.#store.webhooks.runtimeFor(trigger.hookId)?.bundleDigest ?? null;
+    this.#retainForArm(frozen, trigger.hookId);
+    let replaced: boolean;
+    try {
+      replaced = this.#store.webhooks.replaceRevision(trigger.hookId, trigger.armedRevision, {
+        armedRevision: frozen.revision,
+        snapshot: frozen.snapshot,
+        snapshotRaw: frozen.snapshotRaw,
+        bundle: frozen.bundle,
+        bundleDigest: frozen.bundleDigest,
+        executionRevision: frozen.executionRevision,
+        provenance: frozen.provenance === null ? null : { ...frozen.provenance },
+      });
+    } catch (error) {
+      if (previousDigest !== frozen.bundleDigest) {
+        this.#releaseQuietly(frozen.bundleDigest, trigger.hookId);
+      }
+      throw error;
+    }
     if (!replaced) {
-      const current = this.#store.webhooks.trigger(project.id, workflowId);
+      if (previousDigest !== frozen.bundleDigest) {
+        this.#releaseQuietly(frozen.bundleDigest, trigger.hookId);
+      }
+      const current = this.#store.webhooks.trigger(
+        project.id,
+        workflowId,
+        resolved.storedBindingId,
+      );
       throw new DevChestraError(
         "E_CONFLICT",
         "The webhook trigger changed while it was refreshing. Retry the refresh.",
         { reason: current?.armed === true ? "revision_changed" : "not_armed" },
       );
+    }
+    if (previousDigest !== null && previousDigest !== frozen.bundleDigest) {
+      this.#releaseQuietly(previousDigest, trigger.hookId);
+    }
+  }
+
+  /**
+   * Resolves the caller selector to the stored trigger identity. With a
+   * registry resolver the built-in binding row (any of its ids) normalizes
+   * to the NULL legacy key; without one only bare selectors are built-in and
+   * external selectors are refused.
+   */
+  #resolveBinding(project: WorkflowProject, selector: string | null | undefined): ResolvedBinding {
+    const sel = selector ?? null;
+    const resolver = this.#deps.sources;
+    if (resolver !== undefined) {
+      const resolution = resolver.resolve(project, sel);
+      const external = resolution.kind !== "builtin";
+      return {
+        resolution,
+        storedBindingId: external ? resolution.bindingId : null,
+        external,
+        selector: sel,
+      };
+    }
+    const builtin = sel === null || sel === "" || sel === "builtin";
+    if (!builtin) {
+      throw new DevChestraError(
+        "E_NOT_SUPPORTED",
+        "External workflow sources are not available on this server.",
+        { reason: "external_source_unsupported" },
+      );
+    }
+    return {
+      resolution: {
+        kind: "builtin",
+        bindingId: null,
+        sourceId: null,
+        alias: null,
+        enabled: true,
+        root: project.path,
+        missing: project.missing,
+      },
+      storedBindingId: null,
+      external: false,
+      selector: sel,
+    };
+  }
+
+  /** Reads and validates the frozen provenance stored with an external trigger. */
+  #armedProvenance(runtime: {
+    sourceBindingId: string | null;
+    workflowId: string;
+    bundleDigest: string | null;
+    executionRevision: string | null;
+    provenance: Record<string, unknown> | null;
+  }): TriggerSourceProvenance {
+    const stored = runtime.provenance;
+    const inconsistent = (): DevChestraError =>
+      new DevChestraError(
+        "E_CONFLICT",
+        "The armed external trigger is missing its frozen bundle metadata. Refresh the trigger before accepting deliveries.",
+        { reason: "bundle_metadata_missing" },
+      );
+    if (
+      stored === null ||
+      runtime.bundleDigest === null ||
+      runtime.bundleDigest === "" ||
+      runtime.executionRevision === null ||
+      runtime.executionRevision === "" ||
+      stored.sourceBindingId !== runtime.sourceBindingId ||
+      stored.workflowId !== runtime.workflowId ||
+      stored.bundleDigest !== runtime.bundleDigest ||
+      stored.executionRevision !== runtime.executionRevision ||
+      typeof stored.bundleDigest !== "string" ||
+      typeof stored.executionRevision !== "string"
+    ) {
+      throw inconsistent();
+    }
+    return stored as unknown as TriggerSourceProvenance;
+  }
+
+  /** Refuses deliveries through a binding that no longer resolves as active. */
+  #requireBindingActive(project: ProjectView, bindingId: string): void {
+    const resolver = this.#deps.sources;
+    if (resolver === undefined) return;
+    let resolution: TriggerSourceResolution;
+    try {
+      resolution = resolver.resolve(
+        { id: project.id, path: project.path, kind: project.kind, missing: project.missing },
+        bindingId,
+      );
+    } catch (error) {
+      if (devchestraErrorCode(error) === "E_NOT_FOUND") {
+        throw new DevChestraError(
+          "E_CONFLICT",
+          "The webhook trigger's workflow source is no longer attached to this project.",
+          { reason: "binding_detached" },
+        );
+      }
+      throw error;
+    }
+    if (!resolution.enabled) throw sourceDisabled();
+  }
+
+  #retainForArm(frozen: FrozenRevision, hookId: string): void {
+    if (frozen.bundleDigest === null) return;
+    this.#deps.ports.bundles?.retain(frozen.bundleDigest, "webhook", hookId);
+  }
+
+  #releaseQuietly(digest: string | null, hookId: string): void {
+    if (digest === null) return;
+    try {
+      this.#deps.ports.bundles?.release(digest, "webhook", hookId);
+    } catch {
+      this.#log(`webhook bundle retention release did not complete for hook ${hookId}`);
     }
   }
 }
@@ -585,6 +985,14 @@ function notSupported(): DevChestraError {
     "E_CONFLICT",
     "This workflow does not enable webhook triggers. Set webhook.enabled on its start node and save it.",
     { reason: "not_supported" },
+  );
+}
+
+function sourceDisabled(): DevChestraError {
+  return new DevChestraError(
+    "E_CONFLICT",
+    "The workflow source binding is disabled. Enable it in project settings before using triggers.",
+    { reason: "source_disabled" },
   );
 }
 

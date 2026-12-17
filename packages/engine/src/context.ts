@@ -1,3 +1,5 @@
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
 import { buildChildEnv, type CliId } from "@devchestra/adapters";
 import {
   type Clock,
@@ -104,6 +106,11 @@ export class EngineContext {
   readonly #executor = createNodeExpressionExecutor();
   /** Immutable capture scopes resolved once per engine (per run lifetime). */
   readonly contextCache = new ExecutionContextCache();
+  /** Materialized frozen bundles per run, verified once per drive start. */
+  readonly #assets = new Map<
+    string,
+    { bundleDigest: string; workflowDir: string; runDataDir: string }
+  >();
 
   constructor(deps: EngineDeps) {
     this.deps = deps;
@@ -225,16 +232,113 @@ export class EngineContext {
     );
   }
 
-  baseEnv(cli: CliId): Record<string, string> {
-    return buildChildEnv(cli, {
+  baseEnv(cli: CliId, runtimeEnv?: Readonly<Record<string, string>>): Record<string, string> {
+    const env = buildChildEnv(cli, {
       base: this.deps.env ?? process.env,
       extraNames: this.deps.extraEnvNames ?? [],
     });
+    // Runtime-owned paths are merged after allowlist filtering so shell,
+    // agent and gateway processes observe identical values.
+    if (runtimeEnv !== undefined) Object.assign(env, runtimeEnv);
+    return env;
+  }
+
+  /** Frozen bundle dirs materialized for one run, when it carries provenance. */
+  workflowDirs(run: RunRecord): { workflowDir: string; runDataDir: string } | null {
+    const cached = this.#assets.get(run.id as string);
+    if (cached !== undefined && cached.bundleDigest === (run.sourceBundleDigest ?? "")) {
+      return { workflowDir: cached.workflowDir, runDataDir: cached.runDataDir };
+    }
+    return null;
+  }
+
+  private runDataDir(run: RunRecord): string {
+    return join(this.deps.dataDir, "runs", run.id as string, "data");
+  }
+
+  /**
+   * DEVCHESTRA_* runtime paths for one node execution. WORKSPACE_DIR is the
+   * node's selected product workspace; WORKFLOW_DIR exists only for frozen
+   * external runs (legacy built-ins keep their workflow environment untouched);
+   * RUN_DATA_DIR is the run-owned scratch directory for every run.
+   */
+  runtimeEnv(run: RunRecord, workspaceDir?: string): Record<string, string> {
+    const env: Record<string, string> = {};
+    if (workspaceDir !== undefined) env.DEVCHESTRA_WORKSPACE_DIR = workspaceDir;
+    env.DEVCHESTRA_RUN_DATA_DIR = this.workflowDirs(run)?.runDataDir ?? this.runDataDir(run);
+    const dirs = this.workflowDirs(run);
+    if (dirs !== null) env.DEVCHESTRA_WORKFLOW_DIR = dirs.workflowDir;
+    return env;
+  }
+
+  /** Materialize + verify the run's frozen bundle before any node executes. */
+  async prepareAssets(run: RunRecord): Promise<void> {
+    const runDataDir = this.runDataDir(run);
+    mkdirSync(runDataDir, { recursive: true, mode: 0o700 });
+    const digest = run.sourceBundleDigest;
+    if (digest === null || digest === undefined || digest === "") return;
+    const port = this.deps.workflowAssets;
+    if (port === undefined) {
+      throw new DevChestraError(
+        "E_WORKFLOW_INVALID",
+        `Run ${run.id} carries a frozen workflow bundle but no workflow asset port is configured; refusing to execute from a live source`,
+        { details: { runId: run.id, bundleDigest: digest } },
+      );
+    }
+    const result = await port.materialize({
+      bundleDigest: digest,
+      runId: run.id as string,
+      dataDir: this.deps.dataDir,
+    });
+    if (!result.ok) throw result.error;
+    if (port.verify !== undefined) {
+      const verified = await port.verify({
+        bundleDigest: digest,
+        workflowDir: result.value.workflowDir,
+      });
+      if (!verified.ok) throw verified.error;
+    }
+    this.#assets.set(run.id as string, {
+      bundleDigest: digest,
+      workflowDir: result.value.workflowDir,
+      runDataDir: result.value.runDataDir,
+    });
+  }
+
+  /**
+   * Recheck the materialized bundle before every node dispatch. A changed or
+   * corrupt bundle fails the run explicitly instead of executing changed assets.
+   */
+  async verifyAssets(run: RunRecord): Promise<void> {
+    const digest = run.sourceBundleDigest;
+    if (digest === null || digest === undefined || digest === "") return;
+    const port = this.deps.workflowAssets;
+    if (port === undefined) {
+      throw new DevChestraError(
+        "E_WORKFLOW_INVALID",
+        `Run ${run.id} carries a frozen workflow bundle but no workflow asset port is configured; refusing to execute from a live source`,
+        { details: { runId: run.id, bundleDigest: digest } },
+      );
+    }
+    let cached = this.#assets.get(run.id as string);
+    if (cached === undefined || cached.bundleDigest !== digest) {
+      await this.prepareAssets(run);
+      cached = this.#assets.get(run.id as string);
+    }
+    if (cached === undefined || port.verify === undefined) return;
+    const verified = await port.verify({
+      bundleDigest: digest,
+      workflowDir: cached.workflowDir,
+    });
+    if (!verified.ok) throw verified.error;
   }
 
   async prepareRun(run: RunRecord, requireExisting: boolean, signal: AbortSignal): Promise<void> {
     const binding = run.workspace;
-    if (binding === null) return;
+    if (binding === null) {
+      await this.prepareAssets(run);
+      return;
+    }
     if (!isRunWorkspaceBinding(binding)) {
       throw new DevChestraError(
         "E_WORKFLOW_INVALID",
@@ -260,6 +364,7 @@ export class EngineContext {
       signal,
     });
     if (!result.ok) throw result.error;
+    await this.prepareAssets(run);
   }
 
   async acquire(
@@ -480,6 +585,7 @@ export class EngineContext {
    * paused/resumable runs keep theirs so resume resolves the same outputs. */
   releaseRunContext(runId: string): void {
     this.contextCache.evictRun(runId);
+    this.#assets.delete(runId);
   }
 
   completeRun(

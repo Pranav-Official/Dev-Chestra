@@ -9,7 +9,7 @@ import { compileExpression, evaluate, resolveParams } from "@devchestra/schema";
 import type { RunRecord } from "@devchestra/store";
 import type { ActiveRunState, EngineContext } from "./context.js";
 import { toDevChestraError } from "./context.js";
-import { bundleSnapshotFor } from "./freeze.js";
+import { bundleSnapshotFor, parseChildWorkflowRef } from "./freeze.js";
 import type { PlanNode, WorkflowPlan } from "./graph-plan.js";
 import { buildScopeData } from "./scope.js";
 import { StopSignal } from "./stop.js";
@@ -191,6 +191,24 @@ async function waitForChild(
   }
 }
 
+/** Source-relative path of a same-source child workflow in the same workflowsDir. */
+function childRelativePath(
+  parentRelativePath: string | null | undefined,
+  workflowId: string,
+): string | null {
+  if (
+    parentRelativePath === null ||
+    parentRelativePath === undefined ||
+    parentRelativePath === ""
+  ) {
+    return null;
+  }
+  const slash = parentRelativePath.lastIndexOf("/");
+  return slash === -1
+    ? `${workflowId}.json`
+    : `${parentRelativePath.slice(0, slash + 1)}${workflowId}.json`;
+}
+
 export async function executeWorkflow(
   ctx: EngineContext,
   run: RunRecord,
@@ -202,7 +220,8 @@ export async function executeWorkflow(
   checkStop(active);
   const path = node.id as Path;
   const raw = node.raw as Record<string, unknown>;
-  const workflowId = raw.workflowId as string;
+  // Same-source children only: a qualified ref must name the parent's alias.
+  const workflowId = parseChildWorkflowRef(raw.workflowId as string, run.sourceAlias);
   const execution =
     ctx.store.executions.get(run.id, path) ??
     ctx.store.executions.ensure({
@@ -350,6 +369,20 @@ export async function executeWorkflow(
           snapshotRaw: snapshotText,
           params: validated.value as never,
           workspace: { selection: childSelection, projectRoot: binding.projectRoot },
+          // Children inherit the parent's frozen source provenance in the same
+          // transaction: never a re-snapshot of the live checkout.
+          ...(run.sourceBindingId === null || run.sourceBindingId === undefined
+            ? {}
+            : {
+                source: {
+                  sourceBindingId: run.sourceBindingId,
+                  workflowSourceId: run.workflowSourceId ?? null,
+                  workflowRelativePath: childRelativePath(run.workflowRelativePath, workflowId),
+                  sourceAlias: run.sourceAlias ?? null,
+                  bundleDigest: run.sourceBundleDigest ?? null,
+                  snapshotId: run.sourceSnapshotId ?? null,
+                },
+              }),
         });
         if (made.duplicate) {
           throw new DevChestraError("E_INTERNAL", "Child run creation collided unexpectedly");

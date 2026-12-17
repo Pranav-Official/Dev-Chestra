@@ -27,12 +27,23 @@ export function mountPollRoutes(app: Hono, deps: PollRouteDeps): void {
     return found;
   };
 
+  const bindingOf = (c: Context): { sourceBindingId?: string } | Response => {
+    const value = c.req.query("sourceBindingId");
+    if (value === undefined) return {};
+    if (value.length === 0 || value.length > 128) {
+      return c.json(errorBody("E_VALIDATION", "sourceBindingId is invalid."), 400);
+    }
+    return { sourceBindingId: value };
+  };
+
   app.get("/api/projects/:pid/workflows/:wid/polling", async (c) => {
     const service = deps.service;
     if (service === null) return unavailable(c);
     const project = await projectOf(c);
     if (project instanceof Response) return project;
-    const body = await service.status(toProject(project), workflowOf(c));
+    const binding = bindingOf(c);
+    if (binding instanceof Response) return binding;
+    const body = await service.status(toProject(project), workflowOf(c), binding);
     deps.validate("PollTriggerStatus", body);
     return c.json(body);
   });
@@ -51,7 +62,14 @@ export function mountPollRoutes(app: Hono, deps: PollRouteDeps): void {
         400,
       );
     }
-    const body = await service.arm(toProject(project), workflowOf(c), parsed.data.intervalSeconds);
+    const binding = bindingOf(c);
+    if (binding instanceof Response) return binding;
+    const body = await service.arm(
+      toProject(project),
+      workflowOf(c),
+      parsed.data.intervalSeconds,
+      binding,
+    );
     deps.validate("PollTriggerStatus", body);
     return c.json(body);
   });
@@ -61,7 +79,9 @@ export function mountPollRoutes(app: Hono, deps: PollRouteDeps): void {
     if (service === null) return unavailable(c);
     const project = await projectOf(c);
     if (project instanceof Response) return project;
-    const body = await service.disarm(toProject(project), workflowOf(c));
+    const binding = bindingOf(c);
+    if (binding instanceof Response) return binding;
+    const body = await service.disarm(toProject(project), workflowOf(c), binding);
     deps.validate("PollTriggerStatus", body);
     return c.json(body);
   });
@@ -71,7 +91,9 @@ export function mountPollRoutes(app: Hono, deps: PollRouteDeps): void {
     if (service === null) return unavailable(c);
     const project = await projectOf(c);
     if (project instanceof Response) return project;
-    const body = await service.refresh(toProject(project), workflowOf(c));
+    const binding = bindingOf(c);
+    if (binding instanceof Response) return binding;
+    const body = await service.refresh(toProject(project), workflowOf(c), binding);
     deps.validate("PollTriggerStatus", body);
     return c.json(body);
   });
@@ -81,7 +103,9 @@ export function mountPollRoutes(app: Hono, deps: PollRouteDeps): void {
     if (service === null) return unavailable(c);
     const project = await projectOf(c);
     if (project instanceof Response) return project;
-    const body = await service.probeNow(toProject(project), workflowOf(c));
+    const binding = bindingOf(c);
+    if (binding instanceof Response) return binding;
+    const body = await service.probeNow(toProject(project), workflowOf(c), binding);
     deps.validate("PollProbeResult", body);
     return c.json(body);
   });

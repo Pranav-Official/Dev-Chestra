@@ -73,8 +73,31 @@ import {
   workflowGroupsDocumentSchema,
   workflowGroupsResponseSchema,
 } from "./workflow-groups.js";
+import {
+  type AttachWorkflowSourceRequest,
+  attachWorkflowSourceRequestSchema,
+  type ProjectWorkflowSourceListResponse,
+  type ProjectWorkflowSourceView,
+  projectWorkflowSourceListResponseSchema,
+  projectWorkflowSourceViewSchema,
+  type RegisterWorkflowSourceRequest,
+  type RelinkWorkflowSourceRequest,
+  registerWorkflowSourceRequestSchema,
+  relinkWorkflowSourceRequestSchema,
+  type UpdateWorkflowSourceBindingRequest,
+  updateWorkflowSourceBindingRequestSchema,
+  type WorkflowSourceListResponse,
+  type WorkflowSourceView,
+  workflowSourceListResponseSchema,
+  workflowSourceViewSchema,
+} from "./workflow-source-dto.js";
 
-export interface StartWorkflowOptions extends ApiRequestOptions {
+export interface WorkflowSourceOptions extends ApiRequestOptions {
+  /** Explicit source selector (?sourceBindingId=); omitted = built-in source. */
+  sourceBindingId?: string;
+}
+
+export interface StartWorkflowOptions extends WorkflowSourceOptions {
   /** Optional durable idempotency key; replay returns duplicate: true. */
   idempotencyKey?: string;
 }
@@ -165,40 +188,50 @@ export class ApiClient extends ApiClientBase {
   listWorkflows(
     projectId: string,
     query: WorkflowListQuery = {},
-    options: ApiRequestOptions = {},
+    options: WorkflowSourceOptions = {},
   ): Promise<WorkflowListResponse> {
     return this.request(
       "GET",
       ["projects", projectId, "workflows"],
       workflowListResponseSchema,
-      this.req(options, { query: { cursor: query.cursor, limit: query.limit } }),
+      this.req(options, {
+        query: {
+          cursor: query.cursor,
+          limit: query.limit,
+          sourceBindingId: options.sourceBindingId ?? query.sourceBindingId,
+        },
+      }),
     );
   }
 
   async createWorkflow(
     projectId: string,
     body: CreateWorkflowRequest,
-    options: ApiRequestOptions = {},
+    options: WorkflowSourceOptions = {},
   ): Promise<WorkflowDocumentResponse> {
     const parsed = createWorkflowRequestSchema.parse(body);
     return this.request(
       "POST",
       ["projects", projectId, "workflows"],
       workflowDocumentResponseSchema,
-      this.req(options, { body: parsed, mutation: true }),
+      this.req(options, {
+        body: parsed,
+        mutation: true,
+        query: { sourceBindingId: options.sourceBindingId },
+      }),
     );
   }
 
   getWorkflow(
     projectId: string,
     workflowId: string,
-    options: ApiRequestOptions = {},
+    options: WorkflowSourceOptions = {},
   ): Promise<WorkflowDocumentResponse> {
     return this.request(
       "GET",
       ["projects", projectId, "workflows", workflowId],
       workflowDocumentResponseSchema,
-      this.req(options),
+      this.req(options, { query: { sourceBindingId: options.sourceBindingId } }),
     );
   }
 
@@ -207,7 +240,7 @@ export class ApiClient extends ApiClientBase {
     workflowId: string,
     body: SaveWorkflowRequest,
     ifMatch: string,
-    options: ApiRequestOptions = {},
+    options: WorkflowSourceOptions = {},
   ): Promise<WorkflowDocumentResponse> {
     const parsed = saveWorkflowRequestSchema.parse(body);
     const header = quoteEtag(etagSchema.parse(ifMatch));
@@ -219,6 +252,7 @@ export class ApiClient extends ApiClientBase {
         body: parsed,
         mutation: true,
         extraHeaders: { [IF_MATCH_HEADER]: header },
+        query: { sourceBindingId: options.sourceBindingId },
       }),
     );
   }
@@ -227,7 +261,7 @@ export class ApiClient extends ApiClientBase {
     projectId: string,
     workflowId: string,
     ifMatch: string,
-    options: ApiRequestOptions = {},
+    options: WorkflowSourceOptions = {},
   ): Promise<void> {
     const header = quoteEtag(etagSchema.parse(ifMatch));
     await this.requestEmpty(
@@ -236,6 +270,7 @@ export class ApiClient extends ApiClientBase {
       this.req(options, {
         mutation: true,
         extraHeaders: { [IF_MATCH_HEADER]: header },
+        query: { sourceBindingId: options.sourceBindingId },
       }),
     );
   }
@@ -244,14 +279,18 @@ export class ApiClient extends ApiClientBase {
     projectId: string,
     workflowId: string,
     body: ValidateWorkflowRequest,
-    options: ApiRequestOptions = {},
+    options: WorkflowSourceOptions = {},
   ): Promise<ValidateWorkflowResponse> {
     const parsed = validateWorkflowRequestSchema.parse(body);
     return this.request(
       "POST",
       ["projects", projectId, "workflows", workflowId, "validate"],
       validateWorkflowResponseSchema,
-      this.req(options, { body: parsed, mutation: true }),
+      this.req(options, {
+        body: parsed,
+        mutation: true,
+        query: { sourceBindingId: options.sourceBindingId },
+      }),
     );
   }
 
@@ -270,7 +309,136 @@ export class ApiClient extends ApiClientBase {
       "POST",
       ["projects", projectId, "workflows", workflowId, "runs"],
       startRunResponseSchema,
-      this.req(options, { body: parsed, mutation: true, extraHeaders }),
+      this.req(options, {
+        body: parsed,
+        mutation: true,
+        extraHeaders,
+        query: { sourceBindingId: options.sourceBindingId },
+      }),
+    );
+  }
+
+  // --- Workflow sources (registry) ---
+
+  async registerWorkflowSource(
+    body: RegisterWorkflowSourceRequest,
+    options: ApiRequestOptions = {},
+  ): Promise<WorkflowSourceView> {
+    const parsed = registerWorkflowSourceRequestSchema.parse(body);
+    return this.request(
+      "POST",
+      ["workflow-sources"],
+      workflowSourceViewSchema,
+      this.req(options, { body: parsed, mutation: true }),
+    );
+  }
+
+  listWorkflowSources(options: ApiRequestOptions = {}): Promise<WorkflowSourceListResponse> {
+    return this.request(
+      "GET",
+      ["workflow-sources"],
+      workflowSourceListResponseSchema,
+      this.req(options),
+    );
+  }
+
+  getWorkflowSource(
+    sourceId: string,
+    options: ApiRequestOptions = {},
+  ): Promise<WorkflowSourceView> {
+    return this.request(
+      "GET",
+      ["workflow-sources", sourceId],
+      workflowSourceViewSchema,
+      this.req(options),
+    );
+  }
+
+  async relinkWorkflowSource(
+    sourceId: string,
+    body: RelinkWorkflowSourceRequest,
+    options: ApiRequestOptions = {},
+  ): Promise<WorkflowSourceView> {
+    const parsed = relinkWorkflowSourceRequestSchema.parse(body);
+    return this.request(
+      "PUT",
+      ["workflow-sources", sourceId, "relink"],
+      workflowSourceViewSchema,
+      this.req(options, { body: parsed, mutation: true }),
+    );
+  }
+
+  async removeWorkflowSource(sourceId: string, options: ApiRequestOptions = {}): Promise<void> {
+    await this.requestEmpty(
+      "DELETE",
+      ["workflow-sources", sourceId],
+      this.req(options, { mutation: true }),
+    );
+  }
+
+  listProjectWorkflowSources(
+    projectId: string,
+    options: ApiRequestOptions = {},
+  ): Promise<ProjectWorkflowSourceListResponse> {
+    return this.request(
+      "GET",
+      ["projects", projectId, "workflow-sources"],
+      projectWorkflowSourceListResponseSchema,
+      this.req(options),
+    );
+  }
+
+  async attachWorkflowSource(
+    projectId: string,
+    body: AttachWorkflowSourceRequest,
+    options: ApiRequestOptions = {},
+  ): Promise<ProjectWorkflowSourceView> {
+    const parsed = attachWorkflowSourceRequestSchema.parse(body);
+    return this.request(
+      "POST",
+      ["projects", projectId, "workflow-sources"],
+      projectWorkflowSourceViewSchema,
+      this.req(options, { body: parsed, mutation: true }),
+    );
+  }
+
+  getProjectWorkflowSource(
+    projectId: string,
+    bindingId: string,
+    options: ApiRequestOptions = {},
+  ): Promise<ProjectWorkflowSourceView> {
+    return this.request(
+      "GET",
+      ["projects", projectId, "workflow-sources", bindingId],
+      projectWorkflowSourceViewSchema,
+      this.req(options),
+    );
+  }
+
+  async updateProjectWorkflowSource(
+    projectId: string,
+    bindingId: string,
+    body: UpdateWorkflowSourceBindingRequest,
+    options: ApiRequestOptions = {},
+  ): Promise<ProjectWorkflowSourceView> {
+    const parsed = updateWorkflowSourceBindingRequestSchema.parse(body);
+    return this.request(
+      "PATCH",
+      ["projects", projectId, "workflow-sources", bindingId],
+      projectWorkflowSourceViewSchema,
+      this.req(options, { body: parsed, mutation: true }),
+    );
+  }
+
+  async detachWorkflowSource(
+    projectId: string,
+    bindingId: string,
+    options: ApiRequestOptions = {},
+  ): Promise<void> {
+    await this.requestEmpty(
+      "DELETE",
+      ["projects", projectId, "workflow-sources", bindingId],
+      this.req(options, { mutation: true }),
     );
   }
 
@@ -346,13 +514,15 @@ export class ApiClient extends ApiClientBase {
   async getPollTrigger(
     projectId: string,
     workflowId: string,
-    options: ApiRequestOptions = {},
+    options: WorkflowSourceOptions = {},
   ): Promise<PollTriggerStatus> {
     return this.request(
       "GET",
       ["projects", projectId, "workflows", workflowId, "polling"],
       pollTriggerStatusSchema,
-      this.req(options),
+      this.req(options, {
+        query: { sourceBindingId: options.sourceBindingId },
+      }),
     );
   }
 
@@ -360,118 +530,145 @@ export class ApiClient extends ApiClientBase {
     projectId: string,
     workflowId: string,
     body: PollArmRequest,
-    options: ApiRequestOptions = {},
+    options: WorkflowSourceOptions = {},
   ): Promise<PollTriggerStatus> {
     const parsed = pollArmRequestSchema.parse(body);
     return this.request(
       "POST",
       ["projects", projectId, "workflows", workflowId, "polling", "arm"],
       pollTriggerStatusSchema,
-      this.req(options, { body: parsed, mutation: true }),
+      this.req(options, {
+        body: parsed,
+        mutation: true,
+        query: { sourceBindingId: options.sourceBindingId },
+      }),
     );
   }
 
   async disarmPollTrigger(
     projectId: string,
     workflowId: string,
-    options: ApiRequestOptions = {},
+    options: WorkflowSourceOptions = {},
   ): Promise<PollTriggerStatus> {
     return this.request(
       "POST",
       ["projects", projectId, "workflows", workflowId, "polling", "disarm"],
       pollTriggerStatusSchema,
-      this.req(options, { mutation: true }),
+      this.req(options, {
+        mutation: true,
+        query: { sourceBindingId: options.sourceBindingId },
+      }),
     );
   }
 
   async refreshPollTrigger(
     projectId: string,
     workflowId: string,
-    options: ApiRequestOptions = {},
+    options: WorkflowSourceOptions = {},
   ): Promise<PollTriggerStatus> {
     return this.request(
       "POST",
       ["projects", projectId, "workflows", workflowId, "polling", "refresh"],
       pollTriggerStatusSchema,
-      this.req(options, { mutation: true }),
+      this.req(options, {
+        mutation: true,
+        query: { sourceBindingId: options.sourceBindingId },
+      }),
     );
   }
 
   async probePollTrigger(
     projectId: string,
     workflowId: string,
-    options: ApiRequestOptions = {},
+    options: WorkflowSourceOptions = {},
   ): Promise<PollProbeResult> {
     return this.request(
       "POST",
       ["projects", projectId, "workflows", workflowId, "polling", "probe-now"],
       pollProbeResultSchema,
-      this.req(options, { mutation: true }),
+      this.req(options, {
+        mutation: true,
+        query: { sourceBindingId: options.sourceBindingId },
+      }),
     );
   }
 
   async getWebhookTrigger(
     projectId: string,
     workflowId: string,
-    options: ApiRequestOptions = {},
+    options: WorkflowSourceOptions = {},
   ): Promise<WebhookTriggerStatus> {
     return this.request(
       "GET",
       ["projects", projectId, "workflows", workflowId, "webhook"],
       webhookTriggerStatusSchema,
-      this.req(options),
+      this.req(options, {
+        query: { sourceBindingId: options.sourceBindingId },
+      }),
     );
   }
 
   async armWebhookTrigger(
     projectId: string,
     workflowId: string,
-    options: ApiRequestOptions = {},
+    options: WorkflowSourceOptions = {},
   ): Promise<WebhookTriggerResponse> {
     return this.request(
       "POST",
       ["projects", projectId, "workflows", workflowId, "webhook", "arm"],
       webhookTriggerResponseSchema,
-      this.req(options, { mutation: true }),
+      this.req(options, {
+        mutation: true,
+        query: { sourceBindingId: options.sourceBindingId },
+      }),
     );
   }
 
   async disarmWebhookTrigger(
     projectId: string,
     workflowId: string,
-    options: ApiRequestOptions = {},
+    options: WorkflowSourceOptions = {},
   ): Promise<WebhookTriggerStatus> {
     return this.request(
       "POST",
       ["projects", projectId, "workflows", workflowId, "webhook", "disarm"],
       webhookTriggerStatusSchema,
-      this.req(options, { mutation: true }),
+      this.req(options, {
+        mutation: true,
+        query: { sourceBindingId: options.sourceBindingId },
+      }),
     );
   }
 
   async rotateWebhookTrigger(
     projectId: string,
     workflowId: string,
-    options: ApiRequestOptions = {},
+    options: WorkflowSourceOptions = {},
   ): Promise<WebhookTriggerResponse> {
     return this.request(
       "POST",
       ["projects", projectId, "workflows", workflowId, "webhook", "rotate"],
       webhookTriggerResponseSchema,
-      this.req(options, { mutation: true }),
+      this.req(options, {
+        mutation: true,
+        query: { sourceBindingId: options.sourceBindingId },
+      }),
     );
   }
 
   async refreshWebhookTrigger(
     projectId: string,
     workflowId: string,
-    options: ApiRequestOptions = {},
+    options: WorkflowSourceOptions = {},
   ): Promise<WebhookTriggerStatus> {
     return this.request(
       "POST",
       ["projects", projectId, "workflows", workflowId, "webhook", "refresh"],
       webhookTriggerStatusSchema,
-      this.req(options, { mutation: true }),
+      this.req(options, {
+        mutation: true,
+        query: { sourceBindingId: options.sourceBindingId },
+      }),
     );
   }
 

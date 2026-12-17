@@ -22,6 +22,8 @@ import {
   pollProbeResultSchema,
   pollTriggerStatusSchema,
   projectViewSchema,
+  projectWorkflowSourceListResponseSchema,
+  projectWorkflowSourceViewSchema,
   projectWorkspacesResponseSchema,
   providerStatusItemSchema,
   runChildrenResponseSchema,
@@ -39,6 +41,8 @@ import {
   webhookTriggerStatusSchema,
   workflowDocumentResponseSchema,
   workflowListResponseSchema,
+  workflowSourceListResponseSchema,
+  workflowSourceViewSchema,
 } from "@devchestra/api";
 import { DevChestraError } from "../errors.js";
 
@@ -74,6 +78,10 @@ const RESPONSE_SCHEMAS: Readonly<Record<string, SafeSchema>> = {
   CommandResponse: commandResponseSchema,
   WorkflowDocumentResponse: workflowDocumentResponseSchema,
   WorkflowListResponse: workflowListResponseSchema,
+  WorkflowSourceView: workflowSourceViewSchema,
+  WorkflowSourceListResponse: workflowSourceListResponseSchema,
+  ProjectWorkflowSourceView: projectWorkflowSourceViewSchema,
+  ProjectWorkflowSourceListResponse: projectWorkflowSourceListResponseSchema,
   ValidateWorkflowResponse: validateWorkflowResponseSchema,
   GateTestResult: gateTestResultSchema,
   DecisionProvidersResponse: decisionProvidersResponseSchema,

@@ -10,7 +10,7 @@ import {
   type WaitUntil,
   type WorkflowGroupsDocument,
 } from "@devchestra/api";
-import { parsePath, RUN_STATUSES } from "@devchestra/core";
+import { parsePath, parseQualifiedWorkflowId, RUN_STATUSES } from "@devchestra/core";
 import {
   isModelTierId,
   isProdCliId,
@@ -26,13 +26,18 @@ import { waitForRun } from "./run-wait.js";
 import { attachToServer, readServerMetadata } from "./server-metadata.js";
 
 const HELP = `Agent CLI (all commands return JSON; watch returns JSONL):
-  devchestra project list|add|show [project] [--project PROJECT] [--no-starters]
-  devchestra workflow list|show|validate|create|update|delete [ID] --project PROJECT [--file FILE] [--if-match ETAG]
-  devchestra run start|list|show|status|wait|watch|events|execution|transcript|output|children|usage|cancel|resume [ID] [options]
+  devchestra project list|add|show|run-summaries [project] [--project PROJECT] [--source ALIAS] [--no-starters]
+  devchestra workflow list|show|get|validate|create|update|save|delete|archive-runs [ID] --project PROJECT [--source ALIAS] [--file FILE] [--if-match ETAG]
+  devchestra run start <WORKFLOW|ALIAS:WORKFLOW> --project PROJECT [--source ALIAS] [options]
+  devchestra run list|show|status|wait|watch|events|execution|transcript|output|children|usage|cancel|resume [ID] [options]
   devchestra approval list|show|resolve [RUN-ID] [options]
+  devchestra trigger list
+  devchestra webhook status|arm|disarm|rotate|refresh <WORKFLOW|ALIAS:WORKFLOW> --project PROJECT [--source ALIAS]
+  devchestra poll status|arm|disarm|refresh|probe <WORKFLOW|ALIAS:WORKFLOW> --project PROJECT [--source ALIAS] [--interval SECONDS]
   devchestra providers list|models|mcp [--project PROJECT] [--cli CLI]
   devchestra settings show|set|unset [TIER] [CLI] [MODEL] --project PROJECT [--scope effective|local|project]
 Use --data-dir DIR to select the server. FILE may be - for stdin.
+Workflow ids are bare for the built-in project source; external sources use --source ALIAS (or ALIAS:WORKFLOW for show/delete/run start).
 `;
 
 type CommandSpec = { min: number; max: number; flags: string[]; description: string };
@@ -52,42 +57,72 @@ export const COMMANDS: Record<string, CommandSpec> = {
     flags: ["project"],
     description: "Inspect a project and its workspaces",
   },
+  "project run-summaries": {
+    min: 0,
+    max: 1,
+    flags: ["project", "source"],
+    description: "List per-workflow run history summaries (optionally --source ALIAS)",
+  },
   "workflow schema": { min: 0, max: 0, flags: [], description: "Print the structural JSON schema" },
   "workflow list": {
     min: 0,
     max: 0,
-    flags: ["project", ...pageFlags],
-    description: "List workflows",
+    flags: ["project", "source", ...pageFlags],
+    description: "List workflows (optionally --source ALIAS)",
   },
   "workflow show": {
     min: 1,
     max: 1,
-    flags: ["project"],
-    description: "Inspect a workflow and revision",
+    flags: ["project", "source"],
+    description: "Inspect a workflow and revision (ID or ALIAS:ID, --source ALIAS)",
+  },
+  "workflow get": {
+    min: 1,
+    max: 1,
+    flags: ["project", "source"],
+    description: "Alias for workflow show: get a workflow document and ETag",
   },
   "workflow validate": {
     min: 0,
     max: 0,
-    flags: ["project", "file"],
-    description: "Validate a workflow document",
+    flags: ["project", "source", "file"],
+    description: "Validate a workflow document for the selected source",
   },
   "workflow create": {
     min: 0,
     max: 0,
-    flags: ["project", "file"],
-    description: "Create a workflow",
+    flags: ["project", "source", "file"],
+    description: "Create a workflow in the selected source",
   },
   "workflow update": {
     min: 1,
     max: 1,
-    flags: ["project", "file", "if-match"],
-    description: "Update a workflow with revision fence",
+    flags: ["project", "source", "file", "if-match"],
+    description: "Update a workflow with revision fence (ID or ALIAS:ID, --source ALIAS)",
+  },
+  "workflow save": {
+    min: 1,
+    max: 1,
+    flags: ["project", "source", "file", "if-match"],
+    description: "Alias for workflow update: save with revision fence",
   },
   "workflow delete": {
     min: 1,
     max: 1,
-    flags: ["project", "if-match"],
-    description: "Delete a workflow with revision fence",
+    flags: ["project", "source", "if-match"],
+    description: "Delete a workflow with revision fence (ID or ALIAS:ID, --source ALIAS)",
+  },
+  "workflow duplicate": {
+    min: 1,
+    max: 1,
+    flags: ["project", "source", "new-id"],
+    description: "Duplicate a workflow within its source (optional --new-id)",
+  },
+  "workflow archive-runs": {
+    min: 1,
+    max: 1,
+    flags: ["project", "source"],
+    description: "Archive completed runs of one workflow/source (ID or ALIAS:ID, --source ALIAS)",
   },
   "workflow groups-show": {
     min: 0,
@@ -118,6 +153,7 @@ export const COMMANDS: Record<string, CommandSpec> = {
     max: 1,
     flags: [
       "project",
+      "source",
       "params-file",
       "param",
       "workspace",
@@ -125,13 +161,13 @@ export const COMMANDS: Record<string, CommandSpec> = {
       "idempotency-key",
       "if-match",
     ],
-    description: "Start a durable run",
+    description: "Start a durable run (WORKFLOW or ALIAS:WORKFLOW, --source ALIAS)",
   },
   "run list": {
     min: 0,
     max: 0,
-    flags: ["project", "workflow", "status", "archived", ...pageFlags],
-    description: "List runs",
+    flags: ["project", "workflow", "source", "status", "archived", ...pageFlags],
+    description: "List runs (optionally --source ALIAS)",
   },
   "run show": {
     min: 1,
@@ -202,6 +238,72 @@ export const COMMANDS: Record<string, CommandSpec> = {
     max: 1,
     flags: ["path", "decision", "request-id", "expected-attempt", "expected-generation", "note"],
     description: "Resolve a fenced approval",
+  },
+  "trigger list": {
+    min: 0,
+    max: 0,
+    flags: [],
+    description: "List armed webhook and polling triggers across projects",
+  },
+  "webhook status": {
+    min: 1,
+    max: 1,
+    flags: ["project", "source"],
+    description: "Show a webhook trigger status (WORKFLOW or ALIAS:WORKFLOW)",
+  },
+  "webhook arm": {
+    min: 1,
+    max: 1,
+    flags: ["project", "source"],
+    description: "Arm a webhook trigger from the saved/frozen workflow",
+  },
+  "webhook disarm": {
+    min: 1,
+    max: 1,
+    flags: ["project", "source"],
+    description: "Disarm a webhook trigger",
+  },
+  "webhook rotate": {
+    min: 1,
+    max: 1,
+    flags: ["project", "source"],
+    description: "Rotate a webhook signing secret",
+  },
+  "webhook refresh": {
+    min: 1,
+    max: 1,
+    flags: ["project", "source"],
+    description: "Refresh an armed webhook trigger revision",
+  },
+  "poll status": {
+    min: 1,
+    max: 1,
+    flags: ["project", "source"],
+    description: "Show a polling trigger status (WORKFLOW or ALIAS:WORKFLOW)",
+  },
+  "poll arm": {
+    min: 1,
+    max: 1,
+    flags: ["project", "source", "interval"],
+    description: "Arm a polling trigger (--interval SECONDS required)",
+  },
+  "poll disarm": {
+    min: 1,
+    max: 1,
+    flags: ["project", "source"],
+    description: "Disarm a polling trigger",
+  },
+  "poll refresh": {
+    min: 1,
+    max: 1,
+    flags: ["project", "source"],
+    description: "Refresh an armed polling trigger revision",
+  },
+  "poll probe": {
+    min: 1,
+    max: 1,
+    flags: ["project", "source"],
+    description: "Run one polling probe now (does not start a run)",
   },
   "providers list": { min: 0, max: 0, flags: [], description: "List providers and readiness" },
   "providers models": {
@@ -357,6 +459,8 @@ function parse(args: string[]): { positional: string[]; flags: Flags } {
     "timeout",
     "until",
     "source",
+    "new-id",
+    "interval",
     "status",
     "workflow",
     "archived",
@@ -508,6 +612,46 @@ export async function executeAgentCommands(argv: string[]): Promise<number> {
   });
   const pid = async (): Promise<string> =>
     projectId(client, required(value(flags, "project"), "--project"));
+  /** Resolve --source/alias to an explicit binding id; built-in keeps "builtin". */
+  const sourceSelector = async (
+    project: string,
+    raw: string | undefined,
+  ): Promise<string | undefined> => {
+    if (raw === undefined) return undefined;
+    if (raw === "builtin") return "builtin";
+    const bindings = await client.listProjectWorkflowSources(project);
+    const match = bindings.items.find(
+      (binding) => binding.alias === raw || binding.bindingId === raw,
+    );
+    if (match === undefined) {
+      throw new AgentUsageError(`Unknown workflow source '${raw}' for this project.`);
+    }
+    return match.kind === "builtin" ? "builtin" : match.bindingId;
+  };
+  const sourceOptions = (sourceBindingId: string | undefined) =>
+    sourceBindingId === undefined ? {} : { sourceBindingId };
+  const workflowRef = async (
+    project: string,
+    raw: string,
+    flagSource: string | undefined,
+  ): Promise<{ workflowId: string; sourceBindingId: string | undefined }> => {
+    const qualified = parseQualifiedWorkflowId(raw);
+    if (qualified !== null) {
+      if (flagSource !== undefined && flagSource !== qualified.alias) {
+        throw new AgentUsageError(
+          `Workflow '${raw}' names source '${qualified.alias}', not --source '${flagSource}'.`,
+        );
+      }
+      return {
+        workflowId: qualified.workflowId,
+        sourceBindingId: await sourceSelector(project, qualified.alias),
+      };
+    }
+    return {
+      workflowId: raw,
+      sourceBindingId: await sourceSelector(project, flagSource),
+    };
+  };
   const runId = (): string => required(id, "run ID");
   const path = (): string => {
     const raw = value(flags, "path");
@@ -547,51 +691,127 @@ export async function executeAgentCommands(argv: string[]): Promise<number> {
         project: await client.getProject(p),
         workspaces: await client.listProjectWorkspaces(p),
       };
+    } else if (action === "run-summaries") {
+      const p = await projectId(client, required(id ?? value(flags, "project"), "project"));
+      const sourceBindingId = await sourceSelector(p, value(flags, "source"));
+      result = await client.projectRunSummaries(p, sourceOptions(sourceBindingId));
     } else throw new Error(`Unknown project action: ${action}`);
   } else if (group === "workflow") {
     const p = await pid();
-    if (action === "list") result = await client.listWorkflows(p, page);
-    else if (action === "groups-show") result = await client.getWorkflowGroups(p);
+    const sourceFlag = value(flags, "source");
+    if (action === "list") {
+      const sourceBindingId = await sourceSelector(p, sourceFlag);
+      result = await client.listWorkflows(p, page, sourceOptions(sourceBindingId));
+    } else if (action === "groups-show") result = await client.getWorkflowGroups(p);
     else if (action === "groups-update")
       result = await client.saveWorkflowGroups(
         p,
         (await readInput(required(value(flags, "file"), "--file"))) as WorkflowGroupsDocument,
         required(value(flags, "if-match"), "--if-match"),
       );
-    else if (action === "show") result = await client.getWorkflow(p, required(id, "workflow ID"));
-    else if (action === "validate") {
+    else if (action === "show" || action === "get") {
+      const ref = await workflowRef(p, required(id, "workflow ID"), sourceFlag);
+      result = await client.getWorkflow(p, ref.workflowId, sourceOptions(ref.sourceBindingId));
+    } else if (action === "validate") {
+      const sourceBindingId = await sourceSelector(p, sourceFlag);
+      const options = sourceOptions(sourceBindingId);
       const wf = await workflow(flags);
-      const validation = await client.validateWorkflow(p, wf.id, { workflow: wf });
+      const validation = await client.validateWorkflow(p, wf.id, { workflow: wf }, options);
       print(validation);
       return validation.validation.ok ? 0 : 4;
     } else if (action === "create") {
+      const sourceBindingId = await sourceSelector(p, sourceFlag);
+      const options = sourceOptions(sourceBindingId);
       const wf = await workflow(flags);
-      const validation = await client.validateWorkflow(p, wf.id, { workflow: wf });
+      const validation = await client.validateWorkflow(p, wf.id, { workflow: wf }, options);
       if (!validation.validation.ok) {
         print(validation);
         return 4;
       }
-      result = await client.createWorkflow(p, { id: wf.id, name: wf.name, workflow: wf });
-    } else if (action === "update") {
+      result = await client.createWorkflow(p, { id: wf.id, name: wf.name, workflow: wf }, options);
+    } else if (action === "update" || action === "save") {
+      const ref = await workflowRef(p, required(id, "workflow ID"), sourceFlag);
+      const options = sourceOptions(ref.sourceBindingId);
       const wf = await workflow(flags);
-      const validation = await client.validateWorkflow(p, wf.id, { workflow: wf });
+      if (wf.id !== ref.workflowId) {
+        throw new AgentUsageError(
+          `Workflow file id '${wf.id}' must match the update target '${ref.workflowId}'.`,
+        );
+      }
+      const validation = await client.validateWorkflow(p, wf.id, { workflow: wf }, options);
       if (!validation.validation.ok) {
         print(validation);
         return 4;
       }
       result = await client.saveWorkflow(
         p,
-        required(id, "workflow ID"),
+        ref.workflowId,
         { workflow: wf },
         required(value(flags, "if-match"), "--if-match"),
+        options,
       );
     } else if (action === "delete") {
+      const ref = await workflowRef(p, required(id, "workflow ID"), sourceFlag);
       await client.deleteWorkflow(
         p,
-        required(id, "workflow ID"),
+        ref.workflowId,
         required(value(flags, "if-match"), "--if-match"),
+        sourceOptions(ref.sourceBindingId),
       );
       result = { ok: true };
+    } else if (action === "duplicate") {
+      const ref = await workflowRef(p, required(id, "workflow ID"), sourceFlag);
+      const options = sourceOptions(ref.sourceBindingId);
+      const source = await client.getWorkflow(p, ref.workflowId, options);
+      const existing = new Set<string>();
+      let cursor: string | undefined;
+      do {
+        const listed = await client.listWorkflows(
+          p,
+          cursor === undefined ? { limit: 500 } : { limit: 500, cursor },
+          options,
+        );
+        for (const item of listed.items) existing.add(item.id);
+        cursor = listed.nextCursor ?? undefined;
+      } while (cursor !== undefined);
+      let nextId = value(flags, "new-id");
+      if (nextId === undefined) {
+        const base = `${ref.workflowId}-copy`.slice(0, 64);
+        let candidate = base;
+        let suffix = 2;
+        while (existing.has(candidate)) {
+          const tail = `-${suffix}`;
+          candidate = `${ref.workflowId.slice(0, 64 - tail.length)}${tail}`;
+          suffix += 1;
+        }
+        nextId = candidate;
+      }
+      const nextName = `${source.workflow.name} (Copy)`.slice(0, 200);
+      const workflowDoc: WorkflowFile = { ...source.workflow, id: nextId, name: nextName };
+      const validation = await client.validateWorkflow(
+        p,
+        nextId,
+        { workflow: workflowDoc },
+        options,
+      );
+      if (!validation.validation.ok) {
+        print(validation);
+        return 4;
+      }
+      result = await client.createWorkflow(
+        p,
+        { id: nextId, name: nextName, workflow: workflowDoc },
+        options,
+      );
+    } else if (action === "archive-runs") {
+      const ref = await workflowRef(p, required(id, "workflow ID"), sourceFlag);
+      await client.archiveWorkflowRuns(p, ref.workflowId, sourceOptions(ref.sourceBindingId));
+      result = {
+        ok: true,
+        projectId: p,
+        workflowId: ref.workflowId,
+        ...(ref.sourceBindingId === undefined ? {} : { sourceBindingId: ref.sourceBindingId }),
+      };
     } else throw new Error(`Unknown workflow action: ${action}`);
   } else if (group === "gate" && action === "test") {
     result = await client.testGate(
@@ -618,7 +838,9 @@ export async function executeAgentCommands(argv: string[]): Promise<number> {
     }
     if (action === "start") {
       const p = await pid();
-      const wf = await client.getWorkflow(p, required(id, "workflow ID"));
+      const ref = await workflowRef(p, required(id, "workflow ID"), value(flags, "source"));
+      const options = sourceOptions(ref.sourceBindingId);
+      const wf = await client.getWorkflow(p, ref.workflowId, options);
       const paramsRaw = value(flags, "params-file")
         ? await readInput(required(value(flags, "params-file"), "--params-file"))
         : {};
@@ -656,7 +878,7 @@ export async function executeAgentCommands(argv: string[]): Promise<number> {
         p,
         wf.workflow.id,
         { params, etag: value(flags, "if-match") ?? wf.etag, workspace },
-        key ? { idempotencyKey: key } : {},
+        { ...options, ...(key ? { idempotencyKey: key } : {}) },
       );
     } else if (action === "list") {
       const status = value(flags, "status");
@@ -665,10 +887,19 @@ export async function executeAgentCommands(argv: string[]): Promise<number> {
       const archived = value(flags, "archived");
       if (archived !== undefined && archived !== "true" && archived !== "false")
         throw new AgentUsageError("--archived must be true or false");
+      const sourceFlag = value(flags, "source");
+      if (sourceFlag !== undefined && value(flags, "project") === undefined) {
+        throw new AgentUsageError("--source requires --project for run list.");
+      }
+      const sourceBindingId =
+        value(flags, "project") === undefined
+          ? undefined
+          : await sourceSelector(await pid(), sourceFlag);
       result = await client.listRuns({
         ...page,
         ...(value(flags, "project") ? { project: await pid() } : {}),
         ...(value(flags, "workflow") ? { workflow: value(flags, "workflow") } : {}),
+        ...(sourceBindingId === undefined ? {} : { sourceBindingId }),
         ...(value(flags, "status")
           ? { status: value(flags, "status") as import("@devchestra/core").RunStatus }
           : {}),
@@ -877,6 +1108,44 @@ export async function executeAgentCommands(argv: string[]): Promise<number> {
           : { note: required(value(flags, "note"), "--note") }),
       });
     } else throw new Error(`Unknown approval action: ${action}`);
+  } else if (group === "trigger") {
+    if (action === "list") result = await client.listArmedTriggers();
+    else throw new Error(`Unknown trigger action: ${action}`);
+  } else if (group === "webhook") {
+    const p = await pid();
+    const ref = await workflowRef(p, required(id, "workflow ID"), value(flags, "source"));
+    const options = sourceOptions(ref.sourceBindingId);
+    if (action === "status") result = await client.getWebhookTrigger(p, ref.workflowId, options);
+    else if (action === "arm") result = await client.armWebhookTrigger(p, ref.workflowId, options);
+    else if (action === "disarm")
+      result = await client.disarmWebhookTrigger(p, ref.workflowId, options);
+    else if (action === "rotate")
+      result = await client.rotateWebhookTrigger(p, ref.workflowId, options);
+    else if (action === "refresh")
+      result = await client.refreshWebhookTrigger(p, ref.workflowId, options);
+    else throw new Error(`Unknown webhook action: ${action}`);
+  } else if (group === "poll") {
+    const p = await pid();
+    const ref = await workflowRef(p, required(id, "workflow ID"), value(flags, "source"));
+    const options = sourceOptions(ref.sourceBindingId);
+    if (action === "status") result = await client.getPollTrigger(p, ref.workflowId, options);
+    else if (action === "arm") {
+      const interval = numberFlag(flags, "interval");
+      if (interval === undefined) {
+        throw new AgentUsageError("--interval is required for poll arm (whole seconds)");
+      }
+      result = await client.armPollTrigger(
+        p,
+        ref.workflowId,
+        { intervalSeconds: interval },
+        options,
+      );
+    } else if (action === "disarm")
+      result = await client.disarmPollTrigger(p, ref.workflowId, options);
+    else if (action === "refresh")
+      result = await client.refreshPollTrigger(p, ref.workflowId, options);
+    else if (action === "probe") result = await client.probePollTrigger(p, ref.workflowId, options);
+    else throw new Error(`Unknown poll action: ${action}`);
   } else if (group === "providers") {
     if (action === "list")
       result = {

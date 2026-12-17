@@ -88,7 +88,9 @@ export function defaultIdempotencyKey(): string {
 }
 
 export async function registerProject(http: DevChestraHttp, path: string): Promise<{ id: string }> {
-  const result = await http.api("POST", "/api/projects", { body: { path } });
+  const result = await http.api("POST", "/api/projects", {
+    body: { path, seedStarters: false },
+  });
   assert.equal(result.status, 200, `POST project: ${result.text.slice(0, 500)}`);
   return { id: fieldString(result.body, ["id"]) ?? fail("project id missing") };
 }

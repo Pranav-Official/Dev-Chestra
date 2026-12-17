@@ -92,6 +92,9 @@ export function EditorHeader({
   onExport,
   webhook,
   poll,
+  readOnly = false,
+  runBlockedReason = null,
+  saveDestination,
 }: {
   file: WorkflowFile;
   autosave: AutosaveSnapshot;
@@ -114,14 +117,27 @@ export function EditorHeader({
   webhook?: ReactNode;
   /** The polling trigger control, rendered next to the webhook control when declared. */
   poll?: ReactNode;
+  /** Read-only external source: edits and saves are disabled, running stays available. */
+  readOnly?: boolean;
+  /** Extra reason running is blocked (for example a disabled source binding). */
+  runBlockedReason?: string | null;
+  /** Visible save destination for the loaded workflow file. */
+  saveDestination?: {
+    label: string;
+    kind: "builtin" | "local-checkout";
+    relativeFile: string;
+    readOnly: boolean;
+    disabled?: boolean;
+  } | null;
 }) {
   const issues = validation.report
     ? [...validation.report.errors, ...validation.report.warnings]
     : [];
   const invalid = buffer.valid === false || !validation.current || validation.report?.ok === false;
   const conflict = autosave.status === "conflict";
-  const runDisabled = invalid || conflict;
+  const runDisabled = invalid || conflict || runBlockedReason !== null;
   const saveDisabled =
+    readOnly ||
     autosave.status === "saving" ||
     autosave.status === "blocked" ||
     autosave.status === "conflict" ||
@@ -138,6 +154,7 @@ export function EditorHeader({
             onChange={(event) => onChangeMeta({ name: event.target.value })}
             aria-label="Workflow name"
             maxLength={200}
+            readOnly={readOnly}
           />
         </label>
         <label className="editor-meta-description">
@@ -149,6 +166,7 @@ export function EditorHeader({
             aria-label="Workflow description"
             placeholder="Optional description"
             maxLength={2_000}
+            readOnly={readOnly}
           />
         </label>
       </div>
@@ -229,7 +247,15 @@ export function EditorHeader({
                 Export
               </button>
             ) : null}
-            <button type="button" className="btn" onClick={onSave} disabled={saveDisabled}>
+            <button
+              type="button"
+              className="btn"
+              onClick={onSave}
+              disabled={saveDisabled}
+              title={
+                readOnly ? "This workflow source is read-only; saving is disabled." : undefined
+              }
+            >
               <Save size={14} aria-hidden="true" />
               Save
             </button>
@@ -247,7 +273,9 @@ export function EditorHeader({
                       ? "Wait for validation to finish."
                       : validation.report?.ok === false
                         ? "Fix validation errors before running."
-                        : "Review inputs and start a run"
+                        : runBlockedReason !== null
+                          ? runBlockedReason
+                          : "Review inputs and start a run"
               }
             >
               <Play size={14} aria-hidden="true" />
@@ -256,6 +284,28 @@ export function EditorHeader({
           </div>
         </div>
 
+        {saveDestination === undefined || saveDestination === null ? null : (
+          <div className="editor-destination" data-testid="editor-save-destination">
+            <span className="faint">Save destination:</span>
+            <span
+              className={`pill ${saveDestination.readOnly ? "amber" : ""}`}
+              data-testid="editor-save-access"
+            >
+              {saveDestination.readOnly ? "Read-only" : "Editable"}
+            </span>
+            <b>{saveDestination.label}</b>
+            <span className="mono" title={saveDestination.relativeFile}>
+              {saveDestination.relativeFile}
+            </span>
+            {saveDestination.disabled === true ? (
+              <span className="faint">
+                Source disabled for this project; enable it in Settings.
+              </span>
+            ) : saveDestination.readOnly ? (
+              <span className="faint">Saving is disabled; this source is read-only.</span>
+            ) : null}
+          </div>
+        )}
         <div className="editor-status">
           <span
             className={`pill editor-save-state ${

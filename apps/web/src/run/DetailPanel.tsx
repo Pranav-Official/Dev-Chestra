@@ -619,6 +619,50 @@ export function RunSummaryPanel({
         <dt>Last event</dt>
         <dd className="mono">#{view.lastEventId}</dd>
       </dl>
+      {run?.sourceBindingId !== null && run?.sourceBindingId !== undefined ? (
+        <section aria-label="Workflow source provenance" data-testid="run-source-provenance">
+          <h3 className="detail-heading">Workflow source</h3>
+          <dl className="kv">
+            <dt>Source</dt>
+            <dd>
+              {run.sourceAlias ?? "External source"}{" "}
+              <span className="faint mono">{run.sourceBindingId}</span>
+            </dd>
+            {run.workflowSourceId !== null && run.workflowSourceId !== undefined ? (
+              <>
+                <dt>Source ID</dt>
+                <dd className="mono">{run.workflowSourceId}</dd>
+              </>
+            ) : null}
+            {run.workflowRelativePath !== null && run.workflowRelativePath !== undefined ? (
+              <>
+                <dt>Workflow file</dt>
+                <dd className="mono">{run.workflowRelativePath}</dd>
+              </>
+            ) : null}
+            {run.sourceSnapshotId !== null && run.sourceSnapshotId !== undefined ? (
+              <>
+                <dt>Execution revision</dt>
+                <dd className="mono" title={run.sourceSnapshotId}>
+                  {run.sourceSnapshotId}
+                </dd>
+              </>
+            ) : null}
+            {run.sourceBundleDigest !== null && run.sourceBundleDigest !== undefined ? (
+              <>
+                <dt>Bundle digest</dt>
+                <dd className="mono" title={run.sourceBundleDigest}>
+                  {run.sourceBundleDigest}
+                </dd>
+              </>
+            ) : null}
+          </dl>
+          <p className="faint">
+            Historical provenance stays attached even after the source is renamed, detached or
+            removed.
+          </p>
+        </section>
+      ) : null}
       {view.pauseDetail ? (
         <div className="note amber">
           <Info size={15} aria-hidden="true" />

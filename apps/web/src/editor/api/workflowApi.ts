@@ -27,15 +27,21 @@ export interface WorkflowSaveInput {
   workflow: WorkflowFile;
   baseEtag: string;
   signal?: AbortSignal;
+  sourceBindingId?: string;
 }
 
 export type StartWorkflowRunInput = StartWorkflowRunRequest;
 
+export interface WorkflowRequestOptions {
+  signal?: AbortSignal;
+  sourceBindingId?: string;
+}
+
 export const workflowApi = {
   list(
     projectId: string,
-    query: { limit?: number; cursor?: string } = {},
-    options: { signal?: AbortSignal } = {},
+    query: { limit?: number; cursor?: string; sourceBindingId?: string } = {},
+    options: WorkflowRequestOptions = {},
   ): Promise<WorkflowListResponse> {
     return api.listWorkflows(projectId, query, options);
   },
@@ -43,7 +49,7 @@ export const workflowApi = {
   create(
     projectId: string,
     input: { name: string; id?: string; template?: WorkflowTemplate; workflow?: WorkflowFile },
-    options: { signal?: AbortSignal } = {},
+    options: WorkflowRequestOptions = {},
   ): Promise<WorkflowDocumentResponse> {
     return api.createWorkflow(projectId, input, options);
   },
@@ -51,7 +57,7 @@ export const workflowApi = {
   get(
     projectId: string,
     workflowId: string,
-    options: { signal?: AbortSignal } = {},
+    options: WorkflowRequestOptions = {},
   ): Promise<WorkflowDocumentResponse> {
     return api.getWorkflow(projectId, workflowId, options);
   },
@@ -61,20 +67,17 @@ export const workflowApi = {
     workflowId: string,
     input: WorkflowSaveInput,
   ): Promise<WorkflowDocumentResponse> {
-    return api.saveWorkflow(
-      projectId,
-      workflowId,
-      { workflow: input.workflow },
-      input.baseEtag,
-      input.signal === undefined ? {} : { signal: input.signal },
-    );
+    return api.saveWorkflow(projectId, workflowId, { workflow: input.workflow }, input.baseEtag, {
+      ...(input.signal === undefined ? {} : { signal: input.signal }),
+      ...(input.sourceBindingId === undefined ? {} : { sourceBindingId: input.sourceBindingId }),
+    });
   },
 
   remove(
     projectId: string,
     workflowId: string,
     ifMatch: string,
-    options: { signal?: AbortSignal } = {},
+    options: WorkflowRequestOptions = {},
   ): Promise<void> {
     return api.deleteWorkflow(projectId, workflowId, ifMatch, options);
   },
@@ -83,7 +86,7 @@ export const workflowApi = {
     projectId: string,
     workflowId: string,
     workflow: WorkflowFile,
-    options: { signal?: AbortSignal } = {},
+    options: WorkflowRequestOptions = {},
   ): Promise<ValidationReport> {
     const result = await api.validateWorkflow(projectId, workflowId, { workflow }, options);
     return result.validation;
@@ -93,7 +96,7 @@ export const workflowApi = {
     projectId: string,
     workflowId: string,
     body: StartWorkflowRunInput,
-    options: { idempotencyKey?: string; signal?: AbortSignal } = {},
+    options: WorkflowRequestOptions & { idempotencyKey?: string } = {},
   ): Promise<StartRunResponse> {
     return api.startWorkflowRun(projectId, workflowId, body, options);
   },

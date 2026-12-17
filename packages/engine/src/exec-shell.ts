@@ -72,7 +72,7 @@ export async function executeShell(
         cmd: command,
         shell: true,
         cwd: workspace.dir,
-        env: ctx.baseEnv("fake"),
+        env: ctx.baseEnv("fake", ctx.runtimeEnv(run, workspace.dir)),
         timeoutMs,
         maxStdoutBytes: TAIL_BYTES,
         maxStderrBytes: TAIL_BYTES,

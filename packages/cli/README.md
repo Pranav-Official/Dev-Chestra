@@ -30,6 +30,68 @@ The server binds loopback only and stores owner-only server metadata in the data
 
 Budget enforcement is not supported by the embedded runner. Provider usage can be missing or estimated; a numeric zero alone does not establish that no cost was incurred. An uncertain shell effect requires inspection and explicit authorization before retrying; embedded resume provides `--retry-uncertain-shell`.
 
+### External workflow sources (shared local checkouts)
+
+A product project and a workflow source are separate identities. Attach one local checkout to one or more products; each run executes with the selected product workspace as cwd while shell/agent/gateway commands read assets from a frozen per-run bundle at `DEVCHESTRA_WORKFLOW_DIR`. `DEVCHESTRA_WORKSPACE_DIR` and `DEVCHESTRA_RUN_DATA_DIR` are also set. Bare workflow IDs always select the built-in project source; external workflows use `--source ALIAS` (server CLI) or `ALIAS:WORKFLOW` (CLI presentation only; workflow JSON `id` stays bare).
+
+A manifest-based source looks like:
+
+```text
+team-automation/
+  devchestra-source.json
+  workflows/review.json
+  scripts/review.sh
+  prompts/reviewer.md
+  resources/rules.json
+```
+
+```json
+{ "version": 1, "workflowsDir": "workflows", "bundlePaths": ["workflows", "scripts", "prompts", "resources"] }
+```
+
+Register/attach/manage sources (direct local store, no running server needed; `--json` emits machine-readable summaries):
+
+```sh
+devchestra workflow-source register /work/team-automation --name team --data-dir ~/.local/share/devchestra --json
+devchestra workflow-source list --json
+devchestra workflow-source show team --json
+devchestra workflow-source relink team /new/location --json
+devchestra workflow-source remove team --json
+
+devchestra project add /work/product --no-starters
+devchestra project workflow-source attach team --project /work/product --alias automation --edit-mode editable --json
+# or in one step:
+devchestra project workflow-source register-and-attach /work/team-automation --project /work/product --alias automation --name team --json
+devchestra project workflow-source list --project /work/product --json
+devchestra project workflow-source show automation --project /work/product --json
+devchestra project workflow-source update automation --project /work/product --alias auto --edit-mode read-only --disabled --default --json
+devchestra project workflow-source detach auto --project /work/product --json
+```
+
+Source-aware authoring, runs, history and triggers require `devchestra start --headless` (or `devchestra start`), and all agent commands print JSON with `contractVersion: 1`:
+
+```sh
+devchestra workflow list --project /work/product --source automation
+devchestra workflow get automation:review --project /work/product
+devchestra workflow validate --project /work/product --source automation --file review.json
+devchestra workflow create --project /work/product --source automation --file review.json
+devchestra workflow save automation:review --project /work/product --file review.json --if-match "$ETAG"
+devchestra workflow duplicate automation:review --project /work/product --new-id review-copy
+devchestra workflow delete automation:review --project /work/product --if-match "$ETAG"
+devchestra workflow archive-runs automation:review --project /work/product
+
+devchestra run start automation:review --project /work/product --workspace new-worktree --idempotency-key review-1
+devchestra run list --project /work/product --source automation --workflow review
+devchestra run show <run-id>            # includes source provenance, bundle digest and snapshot revision
+devchestra project run-summaries --project /work/product --source automation
+
+devchestra webhook status|arm|disarm|rotate|refresh automation:review --project /work/product
+devchestra poll status|arm|disarm|refresh|probe automation:review --project /work/product --interval 30
+devchestra trigger list
+```
+
+Source guardrails: manifest paths must be clean relative containment; `workflowsDir` must be inside `bundlePaths`; `.git` is excluded and symlinks, hard links, nested Git checkouts/submodules, credential-looking files and special files are rejected. Capture is bounded (2000 files, 64 MiB total, 16 MiB per file). For manifest sources, `promptFile` is a source-root-relative `.md` path resolved from the frozen bundle; built-in managed runs keep legacy prompt rules. Read-only bindings reject create/save/delete; disabled/missing sources reject starts; armed triggers retain their frozen bundle and script/prompt edits require explicit `webhook refresh`/`poll refresh` (a failed refresh keeps the prior revision). Detaching disarms triggers and blocks new starts, while accepted queued/paused/running runs keep their frozen bundle and can resume even if the source checkout changed or disappeared.
+
 ### Model tiers and settings
 
 An agent node can name a model tier (`high`, `medium` or `low`) instead of a CLI and model. Each machine maps the tiers in the project's `.devchestra/settings.local.json` (git-ignored) or the committed `.devchestra/settings.json`; the local file wins per tier. Tiers are resolved once when a run starts, and a run whose tier is not mapped is refused with `E_MODEL_TIER` (exit code 4) before anything starts.

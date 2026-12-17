@@ -171,6 +171,7 @@ export function PollTriggerControl({
   savedRevision,
   armBlockedReason,
   probeType,
+  sourceBindingId,
 }: {
   projectId: string;
   workflowId: string;
@@ -180,13 +181,15 @@ export function PollTriggerControl({
   armBlockedReason: string | null;
   /** The saved start node's probe type, which sets the minimum interval. */
   probeType: "shell" | "agent";
+  /** Explicit external source binding; omitted = built-in project source. */
+  sourceBindingId?: string;
 }) {
   const queryClient = useQueryClient();
-  const trigger = usePollTrigger(projectId, workflowId);
-  const arm = useArmPollTrigger(projectId, workflowId);
-  const disarm = useDisarmPollTrigger(projectId, workflowId);
-  const refresh = useRefreshPollTrigger(projectId, workflowId);
-  const probeNow = useProbePollTrigger(projectId, workflowId);
+  const trigger = usePollTrigger(projectId, workflowId, sourceBindingId);
+  const arm = useArmPollTrigger(projectId, workflowId, sourceBindingId);
+  const disarm = useDisarmPollTrigger(projectId, workflowId, sourceBindingId);
+  const refresh = useRefreshPollTrigger(projectId, workflowId, sourceBindingId);
+  const probeNow = useProbePollTrigger(projectId, workflowId, sourceBindingId);
   const [open, setOpen] = useState(false);
   const [confirmDisarm, setConfirmDisarm] = useState(false);
   const [probeResult, setProbeResult] = useState<PollProbeResult | null>(null);
@@ -199,8 +202,8 @@ export function PollTriggerControl({
   useEffect(() => {
     if (lastRevision.current === savedRevision) return;
     lastRevision.current = savedRevision;
-    void invalidatePollTrigger(queryClient, projectId, workflowId);
-  }, [savedRevision, projectId, workflowId, queryClient]);
+    void invalidatePollTrigger(queryClient, projectId, workflowId, sourceBindingId);
+  }, [savedRevision, projectId, workflowId, sourceBindingId, queryClient]);
 
   const status = trigger.data;
   // Start the form from the interval the poller is armed with, until the person edits it.

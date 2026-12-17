@@ -47,6 +47,13 @@ export interface RunCreatedPayload {
   params: JsonObject;
   budgets: JsonObject;
   baseSha?: string;
+  /** Frozen external-source provenance snapshot; omitted for built-in/legacy runs. */
+  sourceBindingId?: string | null;
+  workflowSourceId?: string | null;
+  workflowRelativePath?: string | null;
+  sourceAlias?: string | null;
+  sourceBundleDigest?: string | null;
+  sourceSnapshotId?: string | null;
   kind: RunKind;
 }
 
